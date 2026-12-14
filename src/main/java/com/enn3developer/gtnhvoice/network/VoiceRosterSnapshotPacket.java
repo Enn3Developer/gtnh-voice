@@ -8,12 +8,7 @@ import cpw.mods.fml.common.network.ByteBufUtils;
 import cpw.mods.fml.common.network.simpleimpl.IMessage;
 import io.netty.buffer.ByteBuf;
 
-/**
- * S-&gt;C. Sent once, right after a player's voice session is established, carrying the full
- * current voice roster (every other in-voice player's UUID+name). The receiving player is never
- * included in their own snapshot. {@code protocolVersion} is read first, matching the other
- * control packets.
- */
+/** S-&gt;C full voice roster snapshot sent when a player's session is established. */
 public class VoiceRosterSnapshotPacket implements IMessage {
 
     private static final int MIN_ENTRY_BYTES = 17;
@@ -40,8 +35,9 @@ public class VoiceRosterSnapshotPacket implements IMessage {
     public void fromBytes(ByteBuf buf) {
         protocolVersion = buf.readByte();
         int count = buf.readInt();
-        if (count < 0 || count > buf.readableBytes() / MIN_ENTRY_BYTES)
+        if (count < 0 || count > buf.readableBytes() / MIN_ENTRY_BYTES) {
             throw new IllegalArgumentException("Invalid roster count: " + count);
+        }
         Map<UUID, String> map = new LinkedHashMap<>(count);
         for (int i = 0; i < count; i++) {
             UUID uuid = new UUID(buf.readLong(), buf.readLong());

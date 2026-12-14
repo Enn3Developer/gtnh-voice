@@ -15,25 +15,12 @@ import com.enn3developer.gtnhvoice.core.api.audio.codec.AudioEncoder;
 import com.enn3developer.gtnhvoice.core.api.audio.codec.CodecException;
 import com.enn3developer.gtnhvoice.core.proto.data.audio.codec.opus.OpusMode;
 
-/**
- * Chooses between {@link NativeOpusEncoder}/{@link NativeOpusDecoder} (Plasmo's native JNI Opus
- * binding) and {@link JavaOpusEncoder}/{@link JavaOpusDecoder} (pure-Java, Concentus-backed) at
- * runtime. Native is only ever an optional acceleration: the decision is driven by actually
- * attempting to construct+open the native codec and catching whatever a failed load throws, not
- * just by a pre-check that could be wrong on a given OS/arch/JVM combination. Once a native load
- * fails once in this JVM, later calls skip straight to the Java codec instead of retrying (and
- * re-logging) a load that's already known to fail.
- * <p>
- * Set the {@value #DISABLE_NATIVES_PROPERTY} system property to {@code true} to force the Java
- * codec even when native is available - both a user escape hatch and how the fallback path is
- * exercised deterministically in tests.
- */
+/** Factory selecting native JNI Opus with sticky fallback to pure-Java Concentus. */
 public final class OpusCodecSupplier {
 
     public static final String DISABLE_NATIVES_PROPERTY = "gtnhvoice.disableNatives";
 
     private static final Logger LOGGER = LogManager.getLogger(OpusCodecSupplier.class);
-
     private static final AtomicBoolean NATIVES_FAILED = new AtomicBoolean(false);
     private static final AtomicBoolean SELECTION_LOGGED = new AtomicBoolean(false);
 
@@ -67,7 +54,7 @@ public final class OpusCodecSupplier {
     static <T> T createWithFallback(Callable<T> nativeFactory, Callable<T> javaFactory) throws CodecException {
         boolean nativeFailedThisCall = false;
 
-        if (isNativesAllowed()) {
+        if (!NATIVES_FAILED.get() && !Boolean.getBoolean(DISABLE_NATIVES_PROPERTY)) {
             try {
                 T codec = nativeFactory.call();
                 logSelectionOnce(true, false);
@@ -75,8 +62,7 @@ public final class OpusCodecSupplier {
             } catch (Exception | LinkageError e) {
                 NATIVES_FAILED.set(true);
                 nativeFailedThisCall = true;
-                LOGGER
-                    .warn("Failed to load native Opus codec, falling back to pure-Java (Concentus) implementation", e);
+                LOGGER.warn("Failed to load native Opus codec, falling back to pure-Java (Concentus)", e);
             }
         }
 
@@ -91,29 +77,18 @@ public final class OpusCodecSupplier {
         }
     }
 
-    private static boolean isNativesAllowed() {
-        if (NATIVES_FAILED.get()) return false;
-
-        return !Boolean.getBoolean(DISABLE_NATIVES_PROPERTY);
-    }
-
     private static void logSelectionOnce(boolean nativeSelected, boolean nativeFailed) {
         if (!SELECTION_LOGGED.compareAndSet(false, true)) return;
 
         if (nativeSelected) {
-            LOGGER.info("Opus codec: selected NATIVE implementation (com.plasmoverse.opus)");
+            LOGGER.info("Opus codec: NATIVE (com.plasmoverse.opus)");
         } else if (nativeFailed) {
-            LOGGER.info(
-                "Opus codec: selected pure-Java (Concentus) implementation after native load failed (see warning above)");
+            LOGGER.info("Opus codec: pure-Java (Concentus, after native load failure)");
         } else {
-            LOGGER.info("Opus codec: selected pure-Java (Concentus) implementation");
+            LOGGER.info("Opus codec: pure-Java (Concentus)");
         }
     }
 
-    /**
-     * Test-only: clears the sticky native-load-failed flag and the one-time selection log gate so
-     * each test can exercise the decision logic from a clean slate.
-     */
     static void resetForTesting() {
         NATIVES_FAILED.set(false);
         SELECTION_LOGGED.set(false);

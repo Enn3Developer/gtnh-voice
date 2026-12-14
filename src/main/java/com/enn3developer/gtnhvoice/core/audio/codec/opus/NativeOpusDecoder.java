@@ -10,11 +10,7 @@ import com.enn3developer.gtnhvoice.core.api.audio.codec.CodecException;
 import com.plasmoverse.opus.OpusDecoder;
 import com.plasmoverse.opus.OpusException;
 
-/**
- * Wraps Plasmo's native (JNI) Opus decoder binding. Never construct/open this directly outside
- * this package - go through {@link OpusCodecSupplier}, which is the only place that knows how to
- * fall back to {@link JavaOpusDecoder} when the native library isn't available.
- */
+/** Native JNI Opus decoder wrapper (instantiate via {@link OpusCodecSupplier}). */
 public final class NativeOpusDecoder implements BaseOpusDecoder {
 
     private final int sampleRate;
@@ -35,13 +31,7 @@ public final class NativeOpusDecoder implements BaseOpusDecoder {
 
         try {
             return decoder.decode(encoded);
-        } catch (OpusException e) {
-            throw new CodecException("Failed to decode audio", e);
-        } catch (RuntimeException | AssertionError e) {
-            // Mirror JavaOpusDecoder's contract: a malformed frame must surface as CodecException, never as an
-            // escaping unchecked throwable. The JNI binding shouldn't throw beyond OpusException, but a bad frame
-            // reaching native code must not be able to strand the caller's poller thread. Fatal Errors other than
-            // AssertionError (OOM, etc.) are intentionally left to propagate.
+        } catch (OpusException | RuntimeException | AssertionError e) {
             throw new CodecException("Failed to decode audio", e);
         }
     }
@@ -57,9 +47,7 @@ public final class NativeOpusDecoder implements BaseOpusDecoder {
 
     @Override
     public void reset() {
-        if (!isOpen()) return;
-
-        decoder.reset();
+        if (isOpen()) decoder.reset();
     }
 
     @Override

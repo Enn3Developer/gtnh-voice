@@ -6,12 +6,7 @@ import cpw.mods.fml.common.network.ByteBufUtils;
 import cpw.mods.fml.common.network.simpleimpl.IMessage;
 import io.netty.buffer.ByteBuf;
 
-/**
- * S-&gt;C. Incremental voice roster change: one player joined or left voice. Sent to every other
- * in-voice player when a session is established ({@link #MODE_ADD}) or torn down ({@link
- * #MODE_REMOVE}), mirroring {@link VoiceRosterSnapshotPacket}'s entry shape. {@code
- * protocolVersion} is read first, matching the other control packets.
- */
+/** S-&gt;C incremental voice roster add/remove update. */
 public class VoiceRosterUpdatePacket implements IMessage {
 
     public static final byte MODE_ADD = 0;

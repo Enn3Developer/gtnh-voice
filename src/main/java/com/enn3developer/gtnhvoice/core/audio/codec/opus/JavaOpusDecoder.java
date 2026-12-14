@@ -35,27 +35,12 @@ public final class JavaOpusDecoder implements BaseOpusDecoder {
             } else {
                 result = decoder.decode(encoded, 0, encoded.length, buffer, 0, frameSize, false);
             }
-        } catch (OpusException e) {
-            throw new CodecException("Failed to decode audio", e);
-        } catch (RuntimeException | AssertionError e) {
-            // The pure-Java Concentus backend signals malformed frames with a bare AssertionError (its
-            // Inlines.OpusAssert is an unconditional if/throw, so it fires even with -da) and occasionally other
-            // unchecked RuntimeExceptions - none of which are OpusException. Surface them as the CodecException
-            // this contract promises so one malformed frame is a catchable decode failure, not an escaping throwable
-            // that kills the caller's poller thread. Error subclasses other than AssertionError (OOM, etc.) are
-            // deliberately not caught so genuinely fatal JVM conditions still propagate.
+        } catch (OpusException | RuntimeException | AssertionError e) {
             throw new CodecException("Failed to decode audio", e);
         }
 
-        short[] decoded;
-        if (encoded == null || encoded.length == 0) {
-            decoded = new short[result];
-        } else {
-            decoded = new short[result * channels];
-        }
-
+        short[] decoded = new short[(encoded == null || encoded.length == 0) ? result : result * channels];
         System.arraycopy(buffer, 0, decoded, 0, decoded.length);
-
         return decoded;
     }
 
@@ -71,15 +56,11 @@ public final class JavaOpusDecoder implements BaseOpusDecoder {
 
     @Override
     public void reset() {
-        if (!isOpen()) return;
-
-        decoder.resetState();
+        if (isOpen()) decoder.resetState();
     }
 
     @Override
     public synchronized void close() {
-        if (decoder == null) return;
-
         this.decoder = null;
         this.buffer = null;
     }
