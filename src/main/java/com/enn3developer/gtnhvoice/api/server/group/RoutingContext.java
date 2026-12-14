@@ -44,12 +44,9 @@ public final class RoutingContext {
     private final BiPredicate<UUID, IGroup> membershipTest;
     private final ToIntFunction<IGroup> groupIdResolver;
 
-    // Multi-group routing state: the group currently being routed (swapped by the server manager before each
-    // route() call in priority order) and the recipients already served this frame - sendTo claims recipients
-    // first-come, which with priority-ordered routing IS the dedup: one packet per recipient per frame, from
-    // their highest-priority group.
     private IGroup group;
-    private final Set<UUID> servedRecipients = new HashSet<>();
+    private UUID firstServed;
+    private Set<UUID> servedRecipients;
     private boolean exclusive;
 
     private RoutingContext(Builder builder) {
@@ -103,7 +100,11 @@ public final class RoutingContext {
      * Single-use, only valid inside the {@link IGroup#route} call this context was built for.
      */
     public RecipientSelection getSessionsForGroup() {
-        return new RecipientSelection(this).filter(session -> membershipTest.test(session.getPlayerUuid(), group));
+        return new RecipientSelection(this, true);
+    }
+
+    boolean isCurrentGroupMember(@NotNull UUID playerUuid) {
+        return membershipTest.test(playerUuid, group);
     }
 
     /**
@@ -206,7 +207,9 @@ public final class RoutingContext {
      * Server side, on the network thread, inside the {@link IGroup#route} call this context was built for.
      */
     public boolean isServed(@NotNull UUID playerUuid) {
-        return servedRecipients.contains(playerUuid);
+        if (firstServed == null) return false;
+        if (servedRecipients != null) return servedRecipients.contains(playerUuid);
+        return firstServed.equals(playerUuid);
     }
 
     /**
@@ -240,10 +243,7 @@ public final class RoutingContext {
         InetSocketAddress address = session.getLastAddress();
         if (address == null) return;
 
-        // The multi-group dedup: first group to claim a recipient this frame wins - and since the manager
-        // routes groups in priority order, "first" IS "highest priority". Later groups' sends are dropped
-        // silently, so a recipient never hears the same frame twice.
-        if (!servedRecipients.add(recipient.getPlayerUuid())) return;
+        if (!markServed(recipient.getPlayerUuid())) return;
 
         SourceAudioPacket packet = new SourceAudioPacket(
             audio.getSequenceNumber(),
@@ -255,6 +255,19 @@ public final class RoutingContext {
             z,
             (short) groupIdResolver.applyAsInt(group));
         transport.send(packet, session.getSessionId(), session.getEncryption(), address);
+    }
+
+    private boolean markServed(@NotNull UUID playerUuid) {
+        if (firstServed == null) {
+            firstServed = playerUuid;
+            return true;
+        }
+        if (servedRecipients == null) {
+            if (firstServed.equals(playerUuid)) return false;
+            servedRecipients = new HashSet<>(8);
+            servedRecipients.add(firstServed);
+        }
+        return servedRecipients.add(playerUuid);
     }
 
     /**

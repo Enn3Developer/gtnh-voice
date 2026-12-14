@@ -3,7 +3,6 @@ package com.enn3developer.gtnhvoice.client.playback;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 import org.lwjgl.openal.AL;
@@ -53,14 +52,13 @@ import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 @Lwjgl3Aware
 public class PlaybackThread extends Thread {
 
-    private static final long POLL_INTERVAL_MILLIS = 5L;
-    private static final long LOG_INTERVAL_MILLIS = 500L;
+    private static final long ACTIVE_POLL_MILLIS = 5L;
+    private static final long IDLE_POLL_MILLIS = 20L;
+    private static final long LOG_INTERVAL_MILLIS = 5_000L;
 
     private final PlaybackManager manager;
     private final ConcurrentLinkedQueue<Runnable> commands = new ConcurrentLinkedQueue<>();
 
-    // Package-private only so replayLiveStateTo is unit-testable with an adopted fake context and a seeded
-    // channel map, no AL device needed; every real access happens on this thread.
     final OutputDeviceContext deviceContext;
     private final IsolatedRunner isolatedRunner;
     private final LifecycleEventDispatcher dispatcher;
@@ -69,6 +67,8 @@ public class PlaybackThread extends Thread {
     private volatile boolean running = true;
 
     private final float[] listenerOrientation = { 0f, 0f, 0f, 0f, 1f, 0f };
+    private ListenerSnapshot lastAppliedListener;
+    private float lastAppliedMasterVolume = Float.NaN;
 
     public PlaybackThread(PlaybackManager manager, String initialDeviceName, Config.HrtfMode initialHrtfMode) {
         super("gtnhvoice-playback");
@@ -201,10 +201,13 @@ public class PlaybackThread extends Thread {
                 // The dispatcher documents it: the CALLER owns audioTick's fires-only-with-sources condition.
                 if (!channelPool.isEmpty()) dispatcher.fireAudioTick();
 
+                boolean anyActive = false;
                 long now = System.currentTimeMillis();
                 for (Map.Entry<UUID, SourceChannelPool.SourceChannel> entry : channelPool.channelsView()
                     .entrySet()) {
-                    channelPool.pumpSourceChannel(entry.getKey(), entry.getValue(), now);
+                    if (channelPool.pumpSourceChannel(entry.getKey(), entry.getValue(), now)) {
+                        anyActive = true;
+                    }
                 }
 
                 if (now - lastLogTime >= LOG_INTERVAL_MILLIS) {
@@ -213,7 +216,8 @@ public class PlaybackThread extends Thread {
                 }
 
                 try {
-                    Thread.sleep(POLL_INTERVAL_MILLIS);
+                    long sleepMs = (anyActive || !commands.isEmpty()) ? ACTIVE_POLL_MILLIS : IDLE_POLL_MILLIS;
+                    Thread.sleep(sleepMs);
                 } catch (InterruptedException e) {
                     break;
                 }
@@ -292,6 +296,9 @@ public class PlaybackThread extends Thread {
         // a destroying.
         if (deviceContext.hasLiveContext()) dispatcher.fireContextTeardown(channelPool.channelsView());
         channelPool.teardownAlSources();
+        manager.bumpContextGeneration();
+        lastAppliedListener = null;
+        lastAppliedMasterVolume = Float.NaN;
         deviceContext.teardownContext();
 
         boolean deviceChanging = !OutputDeviceContext
@@ -348,15 +355,21 @@ public class PlaybackThread extends Thread {
     }
 
     private void applyListenerSnapshot() {
+        float volume = manager.masterVolume();
+        if (volume != lastAppliedMasterVolume) {
+            AL10.alListenerf(AL10.AL_GAIN, volume);
+            lastAppliedMasterVolume = volume;
+        }
+
         ListenerSnapshot snapshot = manager.currentListenerSnapshot();
-        // Unconditionally every iteration (a single trivial AL call), so a master-volume change is audible
-        // within one poll and a rebuilt context picks the current value up with no re-apply bookkeeping.
-        AL10.alListenerf(AL10.AL_GAIN, manager.masterVolume());
-        AL10.alListener3f(AL10.AL_POSITION, (float) snapshot.x(), (float) snapshot.y(), (float) snapshot.z());
-        listenerOrientation[0] = snapshot.lookX();
-        listenerOrientation[1] = snapshot.lookY();
-        listenerOrientation[2] = snapshot.lookZ();
-        AL10.alListenerfv(AL10.AL_ORIENTATION, listenerOrientation);
+        if (snapshot != lastAppliedListener) {
+            AL10.alListener3f(AL10.AL_POSITION, (float) snapshot.x(), (float) snapshot.y(), (float) snapshot.z());
+            listenerOrientation[0] = snapshot.lookX();
+            listenerOrientation[1] = snapshot.lookY();
+            listenerOrientation[2] = snapshot.lookZ();
+            AL10.alListenerfv(AL10.AL_ORIENTATION, listenerOrientation);
+            lastAppliedListener = snapshot;
+        }
     }
 
     /**
@@ -386,8 +399,8 @@ public class PlaybackThread extends Thread {
      * Delegates to {@link SourceChannelPool#createSourceChannel} - kept (like the three below) so
      * {@link PlaybackManager}'s command lambdas need only this thread, not its collaborators.
      */
-    void createSourceChannel(UUID sourceId, BlockingQueue<short[]> frameQueue, int distance, float gain) {
-        channelPool.createSourceChannel(sourceId, frameQueue, distance, gain);
+    void createSourceChannel(UUID sourceId, PlaybackManager.SourceState state, int distance, float gain) {
+        channelPool.createSourceChannel(sourceId, state, distance, gain);
     }
 
     /** Delegates to {@link SourceChannelPool#applyGain}. */

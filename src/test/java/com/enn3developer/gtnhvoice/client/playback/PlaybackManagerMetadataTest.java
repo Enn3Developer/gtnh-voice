@@ -23,10 +23,13 @@ class PlaybackManagerMetadataTest {
     private static PlaybackManager managerWithSource(UUID sourceId, double x, double y, double z,
         boolean positional) {
         PlaybackManager manager = new PlaybackManager();
-        manager.positionsView()
-            .put(sourceId, new double[] { x, y, z });
-        manager.positionalModesView()
-            .put(sourceId, positional);
+        PlaybackManager.SourceState state = new PlaybackManager.SourceState(50, 1f);
+        state.x = x;
+        state.y = y;
+        state.z = z;
+        state.positional = positional;
+        manager.sourcesView()
+            .put(sourceId, state);
         return manager;
     }
 
@@ -47,9 +50,7 @@ class PlaybackManagerMetadataTest {
     void wholesalePositionReplacementIsReflectedOnNextQuery() {
         PlaybackManager manager = managerWithSource(SOURCE_A, 0, 0, 0, true);
 
-        // The production write path: updateSourcePosition swaps the whole array, never mutates in place.
-        manager.positionsView()
-            .put(SOURCE_A, new double[] { 10, 20, 30 });
+        manager.updateSourcePosition(SOURCE_A, 10, 20, 30);
 
         SourceMetadata metadata = manager.sourceMetadata(SOURCE_A)
             .orElseThrow(AssertionError::new);
@@ -69,21 +70,7 @@ class PlaybackManagerMetadataTest {
     void removedSourceIsEmptyAgain() {
         PlaybackManager manager = managerWithSource(SOURCE_A, 1, 2, 3, true);
 
-        // What destroySource does to these maps (the AL teardown half needs a live thread).
-        manager.positionsView()
-            .remove(SOURCE_A);
-        manager.positionalModesView()
-            .remove(SOURCE_A);
-
-        assertFalse(manager.sourceMetadata(SOURCE_A).isPresent());
-    }
-
-    @Test
-    void halfRemovedSourceIsEmptyNotCorrupt() {
-        // A racing destroySource may have taken the mode but not yet the position when we read - the query
-        // must report the source as gone, not invent a mode for it.
-        PlaybackManager manager = managerWithSource(SOURCE_A, 1, 2, 3, true);
-        manager.positionalModesView()
+        manager.sourcesView()
             .remove(SOURCE_A);
 
         assertFalse(manager.sourceMetadata(SOURCE_A).isPresent());
@@ -95,10 +82,8 @@ class PlaybackManagerMetadataTest {
 
         SourceMetadata before = manager.sourceMetadata(SOURCE_A)
             .orElseThrow(AssertionError::new);
-        manager.positionsView()
-            .put(SOURCE_A, new double[] { 99, 98, 97 });
-        manager.positionalModesView()
-            .put(SOURCE_A, false);
+        manager.updateSourcePosition(SOURCE_A, 99, 98, 97);
+        manager.setPositional(SOURCE_A, false);
 
         assertEquals(1, before.x());
         assertEquals(2, before.y());

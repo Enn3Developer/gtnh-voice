@@ -58,7 +58,7 @@ public class PacketUdpCodec {
         // in the cleartext header, so AES-GCM authenticates it. The server's anti-replay address guard
         // trusts this timestamp; if it lived in the cleartext header a remote peer could replay a genuine
         // body while forging a newer timestamp to defeat the guard (GCM authenticates only the body).
-        ByteArrayDataOutput body = ByteStreams.newDataOutput();
+        ByteArrayDataOutput body = ByteStreams.newDataOutput(160);
         body.writeLong(System.currentTimeMillis());
         try {
             packet.write(body);
@@ -83,7 +83,7 @@ public class PacketUdpCodec {
             return null;
         }
 
-        ByteArrayDataOutput out = ByteStreams.newDataOutput();
+        ByteArrayDataOutput out = ByteStreams.newDataOutput(26 + encryptedBody.length);
         out.writeInt(MAGIC_NUMBER);
         out.writeShort(type);
         PacketUtil.writeUUID(out, sessionId);

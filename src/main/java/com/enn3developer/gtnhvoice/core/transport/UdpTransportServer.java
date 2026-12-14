@@ -41,7 +41,11 @@ public final class UdpTransportServer {
 
     private static final Logger LOGGER = LogManager.getLogger(UdpTransportServer.class);
 
-    private final EventLoopGroup loopGroup = new NioEventLoopGroup();
+    private final EventLoopGroup loopGroup = new NioEventLoopGroup(1, r -> {
+        Thread thread = new Thread(r, "gtnhvoice-udp-server");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final UdpPacketListener listener;
 
     private Channel channel;

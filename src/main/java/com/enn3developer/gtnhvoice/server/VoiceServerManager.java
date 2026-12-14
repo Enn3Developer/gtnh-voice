@@ -17,7 +17,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiPredicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
@@ -27,6 +29,7 @@ import org.jetbrains.annotations.NotNull;
 
 import com.enn3developer.gtnhvoice.Config;
 import com.enn3developer.gtnhvoice.GtnhVoice;
+import com.enn3developer.gtnhvoice.api.server.PacketSender;
 import com.enn3developer.gtnhvoice.api.server.PlayerSnapshot;
 import com.enn3developer.gtnhvoice.api.server.SessionEndReason;
 import com.enn3developer.gtnhvoice.api.server.group.IGroup;
@@ -130,7 +133,10 @@ public final class VoiceServerManager implements UdpPacketListener {
      */
     private volatile Map<UUID, PlayerSnapshot> positionSnapshot = Collections.emptyMap();
 
+    private final BiPredicate<UUID, IGroup> membershipTest = this::isMemberOf;
+    private final ToIntFunction<IGroup> groupIdResolver = groupManager::groupIdOf;
     private UdpTransportServer udpServer;
+    private volatile PacketSender udpPacketSender;
     private ScheduledExecutorService reaper;
     private volatile boolean started;
     private final AtomicLong lastUnknownSessionLogMillis = new AtomicLong();
@@ -192,6 +198,7 @@ public final class VoiceServerManager implements UdpPacketListener {
         try {
             udpServer = new UdpTransportServer(this);
             InetSocketAddress bound = udpServer.bind("0.0.0.0", Config.udpPort);
+            udpPacketSender = udpServer::send;
 
             reaper = Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread thread = new Thread(r, "gtnhvoice-session-reaper");
@@ -231,6 +238,7 @@ public final class VoiceServerManager implements UdpPacketListener {
         }
 
         if (udpServer != null) {
+            udpPacketSender = null;
             udpServer.close();
             udpServer = null;
         }
@@ -284,18 +292,14 @@ public final class VoiceServerManager implements UdpPacketListener {
             packet.getModVersion());
 
         if (packet.getProtocolVersion() != VoiceProtocol.PROTOCOL_VERSION) {
-            pendingSends.add(() -> {
-                NetworkHandler.WRAPPER.sendTo(
-                    new ServerRejectPacket(VoiceProtocol.PROTOCOL_VERSION, VoiceProtocol.REASON_VERSION_MISMATCH),
-                    player);
-                player.addChatMessage(
-                    new ChatComponentText(
-                        "[GTNH Voice] Your voice mod is incompatible with this server (client protocol "
-                            + packet.getProtocolVersion()
-                            + ", server protocol "
-                            + VoiceProtocol.PROTOCOL_VERSION
-                            + "). Voice chat is disabled."));
-            });
+            rejectHandshake(
+                player,
+                VoiceProtocol.REASON_VERSION_MISMATCH,
+                "[GTNH Voice] Your voice mod is incompatible with this server (client protocol "
+                    + packet.getProtocolVersion()
+                    + ", server protocol "
+                    + VoiceProtocol.PROTOCOL_VERSION
+                    + "). Voice chat is disabled.");
             if (LogThrottle.shouldLog(lastHandshakeRejectLogMillis, HANDSHAKE_LOG_THROTTLE_MILLIS)) {
                 GtnhVoice.LOG.warn(
                     "Rejected voice handshake from {}: client protocol {} != server protocol {} (mod version {})",
@@ -309,16 +313,10 @@ public final class VoiceServerManager implements UdpPacketListener {
 
         byte[] clientPublicKey = packet.getPublicKey();
         if (clientPublicKey == null || clientPublicKey.length != VoiceProtocol.X25519_PUBLIC_KEY_LENGTH) {
-            // Protocol version matched but the ClientHello had no usable X25519 public key - a broken
-            // or misbehaving client. Reject cleanly so it stops retrying rather than silently dropping it.
-            pendingSends.add(() -> {
-                NetworkHandler.WRAPPER.sendTo(
-                    new ServerRejectPacket(VoiceProtocol.PROTOCOL_VERSION, VoiceProtocol.REASON_HANDSHAKE_FAILED),
-                    player);
-                player.addChatMessage(
-                    new ChatComponentText(
-                        "[GTNH Voice] Voice handshake failed (bad key exchange). Voice chat is disabled."));
-            });
+            rejectHandshake(
+                player,
+                VoiceProtocol.REASON_HANDSHAKE_FAILED,
+                "[GTNH Voice] Voice handshake failed (bad key exchange). Voice chat is disabled.");
             if (LogThrottle.shouldLog(lastHandshakeRejectLogMillis, HANDSHAKE_LOG_THROTTLE_MILLIS)) {
                 GtnhVoice.LOG.warn(
                     "Rejected voice handshake from {}: missing/invalid X25519 public key in ClientHello",
@@ -355,14 +353,10 @@ public final class VoiceServerManager implements UdpPacketListener {
                     clientPublicKey,
                     player.playerNetServerHandler);
             } catch (RuntimeException e) {
-                pendingSends.add(() -> {
-                    NetworkHandler.WRAPPER.sendTo(
-                        new ServerRejectPacket(VoiceProtocol.PROTOCOL_VERSION, VoiceProtocol.REASON_HANDSHAKE_FAILED),
-                        player);
-                    player.addChatMessage(
-                        new ChatComponentText(
-                            "[GTNH Voice] Voice handshake failed (bad key exchange). Voice chat is disabled."));
-                });
+                rejectHandshake(
+                    player,
+                    VoiceProtocol.REASON_HANDSHAKE_FAILED,
+                    "[GTNH Voice] Voice handshake failed (bad key exchange). Voice chat is disabled.");
                 if (LogThrottle.shouldLog(lastHandshakeRejectLogMillis, HANDSHAKE_LOG_THROTTLE_MILLIS)) {
                     GtnhVoice.LOG.warn(
                         "Rejected voice handshake from {}: X25519 key agreement failed",
@@ -570,19 +564,19 @@ public final class VoiceServerManager implements UdpPacketListener {
      * of live state, so groups can never touch live world/entity state.
      */
     private void routeAudio(@NotNull VoiceServerSession speakerSession, @NotNull PlayerAudioPacket audio) {
-        UdpTransportServer server = udpServer;
-        if (server == null) return;
+        PacketSender sender = udpPacketSender;
+        if (sender == null) return;
 
         List<IGroup> groups = groupManager.groupsOf(speakerSession.getPlayerUuid());
         RoutingContext.builder()
-            .packetSender(server::send)
+            .packetSender(sender)
             .positionSnapshot(positionSnapshot)
             .sessions(sessionsByPlayerUuidView)
             .speakerSession(speakerSession)
             .audio(audio)
             .group(groups.get(0))
-            .membershipTest(this::isMemberOf)
-            .groupIdResolver(groupManager::groupIdOf)
+            .membershipTest(membershipTest)
+            .groupIdResolver(groupIdResolver)
             .buildDriver()
             .route(groups);
     }
@@ -612,6 +606,11 @@ public final class VoiceServerManager implements UdpPacketListener {
      * state is touched.
      */
     private void refreshPositionSnapshot() {
+        if (sessionsByPlayerUuid.isEmpty()) {
+            if (!positionSnapshot.isEmpty()) positionSnapshot = Collections.emptyMap();
+            return;
+        }
+
         MinecraftServer server = minecraftServer.get();
         if (server == null) return;
 
@@ -704,11 +703,31 @@ public final class VoiceServerManager implements UdpPacketListener {
         NetworkHandler.WRAPPER
             .sendTo(new VoiceRosterSnapshotPacket(VoiceProtocol.PROTOCOL_VERSION, snapshot), recipient);
 
-        GtnhVoice.LOG.info(
-            "Sent voice roster snapshot to {} ({} entries): {}",
+        GtnhVoice.LOG.debug(
+            "Sent voice roster snapshot to {} ({} entries)",
             recipient.getCommandSenderName(),
-            snapshot.size(),
-            snapshot);
+            snapshot.size());
+    }
+
+    private void rejectHandshake(@NotNull EntityPlayerMP player, byte reason, @NotNull String chatMessage) {
+        pendingSends.add(() -> {
+            NetworkHandler.WRAPPER.sendTo(new ServerRejectPacket(VoiceProtocol.PROTOCOL_VERSION, reason), player);
+            player.addChatMessage(new ChatComponentText(chatMessage));
+        });
+    }
+
+    private EntityPlayerMP findOnlinePlayer(@NotNull UUID playerUuid) {
+        MinecraftServer server = minecraftServer.get();
+        if (server == null) return null;
+
+        for (EntityPlayerMP player : server.getConfigurationManager().playerEntityList) {
+            if (player.getGameProfile()
+                .getId()
+                .equals(playerUuid)) {
+                return player;
+            }
+        }
+        return null;
     }
 
     /**
@@ -760,67 +779,54 @@ public final class VoiceServerManager implements UdpPacketListener {
 
     /** A group registered (possibly after players connected): resync the id table to every voice session. */
     private void onGroupTableChanged() {
-        pendingSends.add(() -> {
-            for (UUID playerUuid : sessionsByPlayerUuid.keySet()) {
-                sendGroupTable(playerUuid);
-            }
-        });
+        pendingSends.add(this::broadcastGroupTable);
     }
 
-    /**
-     * Sends {@code playerUuid} the full group wire-id table (see {@link VoiceGroupTablePacket}) so their client
-     * can attribute incoming audio frames. Same pendingSends/server-thread discipline as
-     * {@link #sendGroupUpdate}; skips silently if the player logged out or lost their session by flush time.
-     */
+    private void broadcastGroupTable() {
+        if (sessionsByPlayerUuid.isEmpty()) return;
+
+        MinecraftServer server = minecraftServer.get();
+        if (server == null) return;
+
+        VoiceGroupTablePacket packet = new VoiceGroupTablePacket(
+            VoiceProtocol.PROTOCOL_VERSION,
+            groupManager.groupTableView());
+        for (EntityPlayerMP player : server.getConfigurationManager().playerEntityList) {
+            UUID uuid = player.getGameProfile()
+                .getId();
+            if (!sessionsByPlayerUuid.containsKey(uuid)) continue;
+
+            NetworkHandler.WRAPPER.sendTo(packet, player);
+        }
+    }
+
     private void sendGroupTable(@NotNull UUID playerUuid) {
         if (!sessionsByPlayerUuid.containsKey(playerUuid)) return;
 
-        MinecraftServer server = minecraftServer.get();
-        if (server == null) return;
+        EntityPlayerMP player = findOnlinePlayer(playerUuid);
+        if (player == null) return;
 
-        for (EntityPlayerMP player : server.getConfigurationManager().playerEntityList) {
-            if (!player.getGameProfile()
-                .getId()
-                .equals(playerUuid)) continue;
-
-            NetworkHandler.WRAPPER.sendTo(
-                new VoiceGroupTablePacket(VoiceProtocol.PROTOCOL_VERSION, groupManager.groupTableView()),
-                player);
-            return;
-        }
+        NetworkHandler.WRAPPER.sendTo(
+            new VoiceGroupTablePacket(VoiceProtocol.PROTOCOL_VERSION, groupManager.groupTableView()),
+            player);
     }
 
-    /**
-     * Sends {@code playerUuid} their own current group's display name and display component for
-     * the HUD self row - only ever the subject player, group membership is not broadcast to others.
-     * Runs from {@link #pendingSends} on the server thread since it resolves an
-     * {@code EntityPlayerMP}, like {@link #broadcastRosterUpdate}; skips silently if the player
-     * logged out or lost their voice session by flush time.
-     */
     private void sendGroupUpdate(@NotNull UUID playerUuid, @NotNull GroupNames group) {
         if (!sessionsByPlayerUuid.containsKey(playerUuid)) return;
 
-        MinecraftServer server = minecraftServer.get();
-        if (server == null) return;
+        EntityPlayerMP player = findOnlinePlayer(playerUuid);
+        if (player == null) return;
 
-        for (EntityPlayerMP player : server.getConfigurationManager().playerEntityList) {
-            if (!player.getGameProfile()
-                .getId()
-                .equals(playerUuid)) continue;
-
-            NetworkHandler.WRAPPER.sendTo(
-                new VoiceGroupUpdatePacket(
-                    VoiceProtocol.PROTOCOL_VERSION,
-                    group.displayName(),
-                    group.displayComponentJson()),
-                player);
-            GtnhVoice.LOG.info(
-                "Sent voice group update to {}: '{}' (display component: {})",
-                player.getCommandSenderName(),
+        NetworkHandler.WRAPPER.sendTo(
+            new VoiceGroupUpdatePacket(
+                VoiceProtocol.PROTOCOL_VERSION,
                 group.displayName(),
-                group.displayComponentJson());
-            return;
-        }
+                group.displayComponentJson()),
+            player);
+        GtnhVoice.LOG.debug(
+            "Sent voice group update to {}: '{}'",
+            player.getCommandSenderName(),
+            group.displayName());
     }
 
     /**

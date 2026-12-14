@@ -45,48 +45,42 @@ public class PlaybackManager {
     private static final int QUEUE_CAPACITY = 50; // ~1s of 20ms frames
     private static final int FRAME_SAMPLES = 960; // 20ms @ 48kHz mono
     private static final long FILTER_ERROR_LOG_INTERVAL_MILLIS = 1_000L;
-
-    private final Map<UUID, BlockingQueue<short[]>> frameQueues = new ConcurrentHashMap<>();
-    private final Map<UUID, double[]> positions = new ConcurrentHashMap<>();
-    private final Map<UUID, Float> gains = new ConcurrentHashMap<>();
-    private final Map<UUID, Boolean> positionalModes = new ConcurrentHashMap<>();
-    // Last decoded frame's audio level per source, for the HUD's per-speaker meter. Written on the receive
-    // path in submit(), read at render rate; staleness stands in for silence, like the capture-side meter.
-    private final Map<UUID, LevelSample> sourceLevels = new ConcurrentHashMap<>();
-
-    private record LevelSample(float level, long atMillis) {}
-
     private static final long SOURCE_LEVEL_STALE_MS = 250L;
 
-    // Lives on the manager (not the thread) so registrations survive start()/stop() cycles and rebuilds; the
-    // current PlaybackThread reads it through its manager reference at every fire site. CopyOnWrite so the
-    // playback thread iterates a stable snapshot while other threads register/unregister concurrently.
-    private final List<PlaybackLifecycleListener> lifecycleListeners = new CopyOnWriteArrayList<>();
+    /**
+     * Consolidated per-source state shared between the decode/receive threads, render thread (HUD levels), and
+     * the OpenAL playback thread. Single map entry per source eliminates parallel-map lookups and per-frame
+     * array/record allocations.
+     */
+    static final class SourceState {
 
-    // Same placement rationale as the lifecycle listeners above; iterated per frame on the decode path, where
-    // CopyOnWrite's snapshot iteration is free and registration churn is rare.
+        final BlockingQueue<short[]> frameQueue;
+        volatile double x;
+        volatile double y;
+        volatile double z;
+        volatile long positionVersion;
+        volatile float gain;
+        volatile boolean positional = true;
+        volatile float level;
+        volatile long levelAtMillis;
+        volatile int channelGeneration = -1;
+
+        SourceState(int queueCapacity, float initialGain) {
+            this.frameQueue = new ArrayBlockingQueue<>(queueCapacity);
+            this.gain = initialGain;
+        }
+    }
+
+    private final Map<UUID, SourceState> sources = new ConcurrentHashMap<>();
+    private final List<PlaybackLifecycleListener> lifecycleListeners = new CopyOnWriteArrayList<>();
     private final List<PlaybackPcmFilter> pcmFilters = new CopyOnWriteArrayList<>();
     private final AtomicLong lastFilterErrorLogMillis = new AtomicLong();
 
-    // The effective auxiliary-sends requirement to build the context with, pushed by the addon API's session
-    // bridge. Volatile because the playback thread reads it when it creates/rebuilds the context while the
-    // session-transition/addon threads publish it. 0 = OpenAL Soft's default (no attribute requested).
+    private volatile int contextGeneration;
     private volatile int requestedAuxiliarySends;
-
-    // Master volume for all incoming voice, as an AL listener gain multiplier - it scales everything the user
-    // hears in the voice context, mic monitor included. Minecraft's own sound sliders deliberately play no part.
-    // Volatile: written by the client thread (settings slider), read by the playback thread every pump
-    // iteration. Seeded from Config in start().
     private volatile float masterVolume = 1f;
-
-    // While true, every source except the mic monitor is gated to zero gain - the settings GUI's Input tab
-    // silencing other speakers so the user hears only their own mic. Volatile: client thread writes, and
-    // createSource/setGain read it when computing the gain they post to the playback thread.
     private volatile boolean micMonitorMuting;
-
     private volatile ListenerSnapshot listenerSnapshot = ListenerSnapshot.ORIGIN;
-    // Volatile because the AudioThreadExecutor seam reads it from arbitrary (future addon) threads while the
-    // client thread swaps it in start()/stop() - a stale read would silently reject or misroute commands.
     private volatile PlaybackThread playbackThread;
 
     public boolean isPlaying() {
@@ -96,11 +90,8 @@ public class PlaybackManager {
     public void start(String deviceName, Config.HrtfMode hrtfMode) {
         if (isPlaying()) return;
 
-        frameQueues.clear();
-        positions.clear();
-        gains.clear();
-        positionalModes.clear();
-        sourceLevels.clear();
+        sources.clear();
+        contextGeneration++;
         listenerSnapshot = ListenerSnapshot.ORIGIN;
         masterVolume = Config.outputVolume / 100f;
         micMonitorMuting = false;
@@ -121,182 +112,132 @@ public class PlaybackManager {
                 .interrupt();
         }
         playbackThread = null;
-        frameQueues.clear();
-        positions.clear();
-        gains.clear();
-        positionalModes.clear();
-        sourceLevels.clear();
+        sources.clear();
         GtnhVoice.LOG.info("[Playback] Stopped");
     }
 
+    void bumpContextGeneration() {
+        contextGeneration++;
+    }
+
     /**
-     * Lazily registers a new positioned AL source for {@code sourceId}, seeded with {@code gain} the first time
-     * it's created for this session (subsequent calls, including the one that lazily recreates the AL source
-     * after an output-device/HRTF rebuild - see {@code VoiceSource#handleAudio} - are no-ops on this map, since
-     * the caller always re-derives the current value from {@code PlayerVoiceSettings} before calling, not a
-     * cached one). Safe to call repeatedly; only the first call for a given id has any AL effect.
+     * Fast check used by {@code VoiceSource#handleAudio} to avoid re-reading settings and re-entering
+     * {@link #createSource} on every audio packet once the AL channel is already live on the current context.
      */
+    public boolean isChannelLive(UUID sourceId) {
+        SourceState state = sources.get(sourceId);
+        return state != null && state.channelGeneration == contextGeneration;
+    }
+
     public void createSource(UUID sourceId, int distance, float gain) {
         createSource(sourceId, distance, gain, QUEUE_CAPACITY);
     }
 
-    /**
-     * {@link #createSource(UUID, int, float)} with an explicit frame-queue capacity - the addon-source path, whose
-     * queue depth is the producer's backpressure window rather than a fixed ~1s latency bound. Only the call that
-     * first registers {@code sourceId} decides the capacity.
-     */
     public void createSource(UUID sourceId, int distance, float gain, int queueCapacity) {
         if (!isPlaying()) return;
 
-        BlockingQueue<short[]> queue = frameQueues
-            .computeIfAbsent(sourceId, id -> new ArrayBlockingQueue<>(queueCapacity));
-        positions.putIfAbsent(sourceId, new double[] { 0, 0, 0 });
-        gains.putIfAbsent(sourceId, gain);
-        positionalModes.putIfAbsent(sourceId, Boolean.TRUE);
+        int gen = contextGeneration;
+        SourceState state = sources.get(sourceId);
+        if (state != null && state.channelGeneration == gen) return;
 
-        playbackThread
-            .enqueueCommand(() -> playbackThread.createSourceChannel(sourceId, queue, distance, effectiveGain(sourceId)));
+        if (state == null) {
+            state = sources.computeIfAbsent(sourceId, id -> new SourceState(queueCapacity, gain));
+        }
+        if (state.channelGeneration == gen) return;
+
+        state.channelGeneration = gen;
+        SourceState resolved = state;
+        float effective = effectiveGain(resolved, sourceId);
+        playbackThread.enqueueCommand(() -> playbackThread.createSourceChannel(sourceId, resolved, distance, effective));
     }
 
-    /**
-     * Fully tears down {@code sourceId}'s AL source and frees its handle. Used when the speaker disconnects
-     * ({@code SourceEndPacket}).
-     */
     public void destroySource(UUID sourceId) {
-        frameQueues.remove(sourceId);
-        positions.remove(sourceId);
-        gains.remove(sourceId);
-        positionalModes.remove(sourceId);
-        sourceLevels.remove(sourceId);
+        sources.remove(sourceId);
 
         if (!isPlaying()) return;
         playbackThread.enqueueCommand(() -> playbackThread.destroySourceChannel(sourceId));
     }
 
-    /**
-     * Live gain hotswap for an already-registered source (no-op if {@code sourceId} has no AL source yet - a
-     * volume change for an offline/never-spoken player only needs to update {@code PlayerVoiceSettings}, which
-     * {@link #createSource} will read fresh whenever a source does get created). Posts an {@code AL_GAIN} update to
-     * the playback thread so the change is audible immediately.
-     */
     public void setGain(UUID sourceId, float gain) {
-        if (!frameQueues.containsKey(sourceId)) return;
+        SourceState state = sources.get(sourceId);
+        if (state == null) return;
 
-        gains.put(sourceId, gain);
+        state.gain = gain;
         if (!isPlaying()) return;
-        float effective = effectiveGain(sourceId);
+        float effective = effectiveGain(state, sourceId);
         playbackThread.enqueueCommand(() -> playbackThread.applyGain(sourceId, effective));
     }
 
-    /**
-     * The AL listener gain (0..1): the voice-chat master volume alone - independent of Minecraft's sound sliders,
-     * so muting the game leaves voice untouched. Read by the playback thread every pump iteration, so a change is
-     * audible within one poll interval and survives context rebuilds with no re-apply bookkeeping.
-     */
     public float masterVolume() {
         return masterVolume;
     }
 
-    /** Live voice-chat master-volume hotswap from the settings GUI; {@code volume} is a 0..1 multiplier. */
     public void setMasterVolume(float volume) {
         masterVolume = volume;
     }
 
-    /**
-     * Gates every source except {@link #MIC_MONITOR_SOURCE_ID} to zero gain (true) or restores their stored
-     * gains (false) - the settings GUI's mic-monitor mode, where the user should hear only their own mic. The
-     * stored per-player gains are never touched, only the values posted to the AL sources, so leaving monitor
-     * mode restores exactly the volumes the user had. New sources created while muting is active are created
-     * silent via {@link #effectiveGain}.
-     */
     public void setMicMonitorMuting(boolean active) {
         micMonitorMuting = active;
         if (!isPlaying()) return;
 
-        for (UUID sourceId : gains.keySet()) {
+        for (Map.Entry<UUID, SourceState> entry : sources.entrySet()) {
+            UUID sourceId = entry.getKey();
             if (MIC_MONITOR_SOURCE_ID.equals(sourceId)) continue;
-            float effective = effectiveGain(sourceId);
+            float effective = effectiveGain(entry.getValue(), sourceId);
             playbackThread.enqueueCommand(() -> playbackThread.applyGain(sourceId, effective));
         }
     }
 
-    /** The gain to actually post to AL for {@code sourceId}: the stored gain, or zero while monitor-muted. */
-    private float effectiveGain(UUID sourceId) {
-        Float stored = gains.get(sourceId);
-        float gain = stored == null ? 1f : stored;
-        return micMonitorMuting && !MIC_MONITOR_SOURCE_ID.equals(sourceId) ? 0f : gain;
+    private float effectiveGain(SourceState state, UUID sourceId) {
+        return micMonitorMuting && !MIC_MONITOR_SOURCE_ID.equals(sourceId) ? 0f : state.gain;
     }
 
-    /**
-     * Stops the source and drops any queued audio without deleting the AL source itself. Used on speech-segment
-     * inactivity timeout so a resumed segment starts clean instead of the first frame bridging an intentional pause.
-     */
     public void resetSource(UUID sourceId) {
-        BlockingQueue<short[]> queue = frameQueues.get(sourceId);
-        if (queue != null) queue.clear();
+        SourceState state = sources.get(sourceId);
+        if (state != null) state.frameQueue.clear();
 
         if (!isPlaying()) return;
         playbackThread.enqueueCommand(() -> playbackThread.resetSourceChannel(sourceId));
     }
 
-    /**
-     * Submits a decoded 960-sample mono PCM frame for {@code frame.sourceId()}. The frame first passes through the
-     * registered {@link PlaybackPcmFilter} chain with its {@link IPlaybackFrame} context (on this calling thread -
-     * see the interface for the full threading and isolation contract), then drops the oldest queued frame if that
-     * source's queue is full, to keep playback latency bounded rather than growing unboundedly under sustained
-     * overload. No-op if the source hasn't been registered via {@link #createSource(UUID, int, float)}.
-     */
     public void submit(IPlaybackFrame frame, short[] pcm) {
         UUID sourceId = frame.sourceId();
-        BlockingQueue<short[]> queue = frameQueues.get(sourceId);
-        if (queue == null) return;
+        SourceState state = sources.get(sourceId);
+        if (state == null) return;
 
         pcm = applyPcmFilters(frame, pcm);
 
-        // Same -60..0 dB -> 0..1 normalization as the capture-side mic meter, measured post-filter (what
-        // will actually be heard). One RMS pass per 20ms frame per speaking source - negligible.
         double levelDb = AudioUtil.calculateAudioLevel(pcm, 0, pcm.length);
         float normalized = Math.max(0f, Math.min(1f, (float) ((levelDb + 60.0) / 60.0)));
-        sourceLevels.put(sourceId, new LevelSample(normalized, System.currentTimeMillis()));
+        state.level = normalized;
+        state.levelAtMillis = System.currentTimeMillis();
 
+        BlockingQueue<short[]> queue = state.frameQueue;
         if (!queue.offer(pcm)) {
             queue.poll();
             queue.offer(pcm);
         }
     }
 
-    /**
-     * Addon-source counterpart of {@link #submit}: queues {@code frame} for {@code sourceId}, waiting up to
-     * {@code timeout} for room instead of dropping the oldest frame - the wait is what paces an addon producer to
-     * the playback rate. Deliberately bypasses the PCM filter chain and the HUD level meter, both of which are
-     * about incoming voice. Returns {@code false} on timeout or when {@code sourceId} isn't registered.
-     */
     public boolean offerAddonFrame(UUID sourceId, short[] frame, long timeout, TimeUnit unit)
         throws InterruptedException {
-        BlockingQueue<short[]> queue = frameQueues.get(sourceId);
-        return queue != null && queue.offer(frame, timeout, unit);
+        SourceState state = sources.get(sourceId);
+        return state != null && state.frameQueue.offer(frame, timeout, unit);
     }
 
-    /** Whether {@code sourceId} is currently registered (created and not since destroyed or cleared by stop). */
     public boolean hasSource(UUID sourceId) {
-        return frameQueues.containsKey(sourceId);
+        return sources.containsKey(sourceId);
     }
 
-    /** Frames queued for {@code sourceId} and not yet handed to AL; {@code 0} when it isn't registered. */
     public int queuedFrames(UUID sourceId) {
-        BlockingQueue<short[]> queue = frameQueues.get(sourceId);
-        return queue == null ? 0 : queue.size();
+        SourceState state = sources.get(sourceId);
+        return state == null ? 0 : state.frameQueue.size();
     }
 
-    /**
-     * The last decoded frame's audio level for {@code sourceId}, 0..1, or 0 when no frame arrived recently
-     * (stopped talking, torn down) - staleness doubles as the meter falling silent. Callable from the render
-     * thread every frame.
-     */
     public float sourceLevel(UUID sourceId) {
-        LevelSample sample = sourceLevels.get(sourceId);
-        if (sample == null) return 0f;
-        return System.currentTimeMillis() - sample.atMillis() > SOURCE_LEVEL_STALE_MS ? 0f : sample.level();
+        SourceState state = sources.get(sourceId);
+        if (state == null) return 0f;
+        return System.currentTimeMillis() - state.levelAtMillis > SOURCE_LEVEL_STALE_MS ? 0f : state.level;
     }
 
     /**
@@ -334,57 +275,28 @@ public class PlaybackManager {
         GtnhVoice.LOG.error("[Playback] PCM filter {} {}; skipped for this frame", filter, what, cause);
     }
 
-    /**
-     * Records the latest known absolute world position of {@code sourceId}'s speaker - the position that arrived
-     * with the frame now playing out, applied by the source's decode thread just before it submits that frame.
-     * Picked up by the playback thread on its next loop iteration and applied to that source's AL position.
-     */
     public void updateSourcePosition(UUID sourceId, double x, double y, double z) {
-        if (!frameQueues.containsKey(sourceId)) return;
-        positions.put(sourceId, new double[] { x, y, z });
+        SourceState state = sources.get(sourceId);
+        if (state == null) return;
+        if (state.x == x && state.y == y && state.z == z) return;
+
+        state.x = x;
+        state.y = y;
+        state.z = z;
+        state.positionVersion++;
     }
 
-    /**
-     * Records whether {@code sourceId} should play positionally (proximity/3D) or flat (full gain, no
-     * spatialization). The server-side group decides per frame; the source's decode thread applies each frame's
-     * flag just before it submits that frame, so a group switch lands with the first frame the new group routed
-     * rather than a jitter-buffer delay early. Picked up by the playback thread on its next loop iteration, which
-     * flips the existing AL source in place only when the mode actually changed. No-op if the source hasn't been
-     * registered via {@link #createSource}.
-     */
     public void setPositional(UUID sourceId, boolean positional) {
-        if (!frameQueues.containsKey(sourceId)) return;
-        positionalModes.put(sourceId, positional);
+        SourceState state = sources.get(sourceId);
+        if (state == null) return;
+        state.positional = positional;
     }
 
-    /**
-     * Point-in-time spatial snapshot of {@code sourceId}: the speaker's last known absolute world position and
-     * whether the source currently plays positionally. Empty for an id that was never registered via
-     * {@link #createSource} or has since been torn down ({@link #destroySource} removes the map entries;
-     * {@link #stop} clears them).
-     * <p>
-     * Callable from any thread (typically inside {@link PlaybackLifecycleListener#audioTick()}). The position
-     * triple is always internally consistent - {@link #updateSourcePosition} replaces the array wholesale, never
-     * mutates it - but position and positional flag are read without a common lock, so the two may come from
-     * instants up to one frame (~20ms) apart. That relaxed consistency is deliberate: it's plenty for
-     * spatial-audio consumers, and locking the hot receive path to do better isn't worth it. The returned
-     * snapshot is a detached copy - later updates never mutate an already-returned instance.
-     * <p>
-     * A voice {@code sourceId} IS the speaking player's UUID (see {@code VoiceClientManager#resolveName}), so
-     * consumers needing the player entity or name resolve it directly; this query deliberately duplicates no
-     * roster data. Fresh-source edge: {@link #createSource} seeds the position with {@code (0,0,0)} until the
-     * first frame plays out (one jitter-buffer delay, typically 20-100ms), so a source reporting exactly the
-     * origin may simply be brand new - consumers doing raycasts should treat it with suspicion or wait a tick.
-     */
     Optional<SourceMetadata> sourceMetadata(UUID sourceId) {
-        double[] position = positions.get(sourceId);
-        if (position == null) return Optional.empty();
+        SourceState state = sources.get(sourceId);
+        if (state == null) return Optional.empty();
 
-        Boolean positional = positionalModes.get(sourceId);
-        // A concurrent destroySource can have removed the mode between the two reads - the source is gone.
-        if (positional == null) return Optional.empty();
-
-        return Optional.of(new SourceMetadata(position[0], position[1], position[2], positional));
+        return Optional.of(new SourceMetadata(state.x, state.y, state.z, state.positional));
     }
 
     /**
@@ -567,16 +479,8 @@ public class PlaybackManager {
         return lifecycleListeners;
     }
 
-    Map<UUID, double[]> positionsView() {
-        return positions;
-    }
-
-    Map<UUID, BlockingQueue<short[]>> frameQueuesView() {
-        return frameQueues;
-    }
-
-    Map<UUID, Boolean> positionalModesView() {
-        return positionalModes;
+    Map<UUID, SourceState> sourcesView() {
+        return sources;
     }
 
     ListenerSnapshot currentListenerSnapshot() {

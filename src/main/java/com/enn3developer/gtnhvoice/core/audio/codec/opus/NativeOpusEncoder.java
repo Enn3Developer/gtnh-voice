@@ -5,7 +5,6 @@
 package com.enn3developer.gtnhvoice.core.audio.codec.opus;
 
 import java.io.IOException;
-import java.util.Arrays;
 
 import com.enn3developer.gtnhvoice.core.api.audio.codec.CodecException;
 import com.enn3developer.gtnhvoice.core.proto.data.audio.codec.opus.OpusMode;
@@ -47,10 +46,14 @@ public final class NativeOpusEncoder implements BaseOpusEncoder {
     @Override
     public void open() throws CodecException {
         try {
-            com.plasmoverse.opus.OpusMode mode = Arrays.stream(com.plasmoverse.opus.OpusMode.values())
-                .filter(element -> element.getApplication() == opusMode.getApplication())
-                .findFirst()
-                .orElseThrow(() -> new CodecException("Invalid opus application mode"));
+            com.plasmoverse.opus.OpusMode mode = null;
+            for (com.plasmoverse.opus.OpusMode candidate : com.plasmoverse.opus.OpusMode.values()) {
+                if (candidate.getApplication() == opusMode.getApplication()) {
+                    mode = candidate;
+                    break;
+                }
+            }
+            if (mode == null) throw new CodecException("Invalid opus application mode");
 
             this.encoder = OpusEncoder.create(sampleRate, channels == 2, mtuSize, mode);
         } catch (OpusException | IOException e) {

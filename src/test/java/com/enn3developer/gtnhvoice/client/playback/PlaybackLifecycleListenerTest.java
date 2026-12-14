@@ -5,12 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -91,8 +89,7 @@ class PlaybackLifecycleListenerTest {
         return new SourceChannelPool.SourceChannel(
             alSource,
             new int[0],
-            new ArrayDeque<>(),
-            new LinkedBlockingQueue<>());
+            new PlaybackManager.SourceState(50, 1f));
     }
 
     @Test

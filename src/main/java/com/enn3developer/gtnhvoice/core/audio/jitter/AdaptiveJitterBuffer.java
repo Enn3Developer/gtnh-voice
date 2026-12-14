@@ -192,29 +192,26 @@ public final class AdaptiveJitterBuffer<T> {
     }
 
     /**
-     * Blocks until the next moment the consumer could plausibly emit something: the head frame becoming due,
-     * or slot {@code concealSequence} becoming overdue (pass a negative value when packet-loss concealment
-     * isn't currently eligible; it's only considered while at least one frame is buffered, since concealment
-     * requires a later frame as proof the stream is still flowing). Also wakes early whenever {@link #offer}
-     * or {@link #clear} changes the schedule; waits indefinitely while the buffer is empty. Returns
-     * immediately if the computed deadline has already passed.
-     * <p>
-     * The deadline is computed and waited on under this buffer's own monitor, so a packet arriving between
-     * the two can never be missed (no lost-wakeup race). Note the wait itself measures real wall-clock time
-     * ({@link Object#wait(long)}) while the schedule uses {@link #timeSupplier} - identical in production
-     * (both {@code System.currentTimeMillis}), so don't call this with a fake clock in tests.
+     * Returns the wall-clock timestamp (ms) of the next event for this buffer — either the head frame becoming
+     * due or {@code concealSequence} going overdue — or {@link Long#MAX_VALUE} when the buffer is empty.
      */
-    public synchronized void awaitNextEvent(long concealSequence) throws InterruptedException {
+    public synchronized long nextEventDeadlineMillis(long concealSequence) {
         Entry<T> head = queue.peek();
-        if (head == null) {
-            wait();
-            return;
-        }
+        if (head == null) return Long.MAX_VALUE;
 
         long deadline = adaptiveDelay.asTimestamp(head.scheduledPlaybackTime);
         if (concealSequence >= 0 && firstSequenceNumber != null) {
             long concealDeadline = adaptiveDelay.asTimestamp(slotScheduledTime(concealSequence));
             deadline = Math.min(deadline, concealDeadline);
+        }
+        return deadline;
+    }
+
+    public synchronized void awaitNextEvent(long concealSequence) throws InterruptedException {
+        long deadline = nextEventDeadlineMillis(concealSequence);
+        if (deadline == Long.MAX_VALUE) {
+            wait();
+            return;
         }
 
         long delay = deadline - timeSupplier.getAsLong();

@@ -9,7 +9,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 
 import org.junit.jupiter.api.Test;
@@ -33,9 +32,14 @@ class PlaybackPcmFilterTest {
 
     private static PlaybackManager managerWithQueue(UUID sourceId) {
         PlaybackManager manager = new PlaybackManager();
-        manager.frameQueuesView()
-            .put(sourceId, new ArrayBlockingQueue<>(50));
+        manager.sourcesView()
+            .put(sourceId, new PlaybackManager.SourceState(50, 1f));
         return manager;
+    }
+
+    private static BlockingQueue<short[]> queueOf(PlaybackManager manager, UUID sourceId) {
+        return manager.sourcesView()
+            .get(sourceId).frameQueue;
     }
 
     private static short[] frameFilledWith(short value) {
@@ -52,11 +56,7 @@ class PlaybackPcmFilterTest {
         manager.submit(FRAME_A, frame);
 
         // Same array identity - the no-filter path must not copy or transform.
-        assertSame(
-            frame,
-            manager.frameQueuesView()
-                .get(SOURCE_A)
-                .poll());
+        assertSame(frame, queueOf(manager, SOURCE_A).poll());
     }
 
     @Test
@@ -72,10 +72,7 @@ class PlaybackPcmFilterTest {
 
         // The registered-source guard comes first: no queue entry, and the filter never even ran.
         assertTrue(seen.isEmpty());
-        assertNull(
-            manager.frameQueuesView()
-                .get(SOURCE_A)
-                .poll());
+        assertNull(queueOf(manager, SOURCE_A).poll());
     }
 
     @Test
@@ -95,11 +92,7 @@ class PlaybackPcmFilterTest {
 
         assertEquals(List.of(FRAME_A), seenContexts);
         assertSame(submitted, seenFrames.get(0));
-        assertSame(
-            replacement,
-            manager.frameQueuesView()
-                .get(SOURCE_A)
-                .poll());
+        assertSame(replacement, queueOf(manager, SOURCE_A).poll());
     }
 
     @Test
@@ -131,9 +124,7 @@ class PlaybackPcmFilterTest {
         manager.submit(FRAME_A, frameFilledWith((short) 0));
 
         // (0 + 1) * 10 - the reverse order would give 0 * 10 + 1 = 1.
-        short[] queued = manager.frameQueuesView()
-            .get(SOURCE_A)
-            .poll();
+        short[] queued = queueOf(manager, SOURCE_A).poll();
         assertEquals(10, queued[0]);
     }
 
@@ -148,9 +139,7 @@ class PlaybackPcmFilterTest {
 
         manager.submit(FRAME_A, frameFilledWith((short) 0));
 
-        short[] queued = manager.frameQueuesView()
-            .get(SOURCE_A)
-            .poll();
+        short[] queued = queueOf(manager, SOURCE_A).poll();
         assertEquals(42, queued[0]);
     }
 
@@ -165,9 +154,7 @@ class PlaybackPcmFilterTest {
 
         manager.submit(FRAME_A, frameFilledWith((short) 0));
 
-        short[] queued = manager.frameQueuesView()
-            .get(SOURCE_A)
-            .poll();
+        short[] queued = queueOf(manager, SOURCE_A).poll();
         assertEquals(42, queued[0]);
     }
 
@@ -179,11 +166,7 @@ class PlaybackPcmFilterTest {
 
         manager.submit(FRAME_A, submitted);
 
-        assertSame(
-            submitted,
-            manager.frameQueuesView()
-                .get(SOURCE_A)
-                .poll());
+        assertSame(submitted, queueOf(manager, SOURCE_A).poll());
     }
 
     @Test
@@ -199,9 +182,7 @@ class PlaybackPcmFilterTest {
         short[] submitted = frameFilledWith((short) 5);
         manager.submit(FRAME_A, submitted);
 
-        short[] queued = manager.frameQueuesView()
-            .get(SOURCE_A)
-            .poll();
+        short[] queued = queueOf(manager, SOURCE_A).poll();
         assertSame(submitted, queued);
         assertEquals(5, queued[0]);
     }
@@ -209,9 +190,10 @@ class PlaybackPcmFilterTest {
     @Test
     void dropOldestWhenFullSurvivesFiltering() {
         PlaybackManager manager = new PlaybackManager();
-        BlockingQueue<short[]> queue = new ArrayBlockingQueue<>(1);
-        manager.frameQueuesView()
-            .put(SOURCE_A, queue);
+        PlaybackManager.SourceState state = new PlaybackManager.SourceState(1, 1f);
+        manager.sourcesView()
+            .put(SOURCE_A, state);
+        BlockingQueue<short[]> queue = state.frameQueue;
         manager.addPcmFilter((context, frame) -> frame);
 
         short[] first = frameFilledWith((short) 1);

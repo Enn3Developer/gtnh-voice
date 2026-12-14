@@ -6,9 +6,7 @@ import org.jetbrains.annotations.Nullable;
 
 import com.enn3developer.gtnhvoice.core.encryption.aes.AesEncryption;
 
-/**
- * Immutable snapshot of client-side voice session state, queryable for a future GUI/HUD.
- */
+/** Immutable snapshot of client-side voice session state. */
 public final class VoiceClientSession {
 
     public enum State {
@@ -27,6 +25,20 @@ public final class VoiceClientSession {
         (byte) 0,
         0,
         0);
+
+    public static final VoiceClientSession CONNECTING = new VoiceClientSession(
+        State.CONNECTING,
+        null,
+        null,
+        null,
+        0,
+        (byte) 0,
+        0,
+        0);
+
+    public static VoiceClientSession disabled(String reason) {
+        return new VoiceClientSession(State.DISABLED, reason, null, null, 0, (byte) 0, 0, 0);
+    }
 
     private final State state;
     private final String disabledReason;

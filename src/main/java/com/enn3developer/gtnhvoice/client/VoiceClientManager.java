@@ -140,6 +140,7 @@ public final class VoiceClientManager {
      * HUD and future per-player mute/volume UI.
      */
     private final Map<UUID, String> roster = new ConcurrentHashMap<>();
+    private final Map<UUID, String> rosterView = Collections.unmodifiableMap(roster);
 
     /** What every player is in until the server says otherwise - the default local proximity group's label. */
     private static final GroupDisplayName DEFAULT_GROUP_DISPLAY_NAME = GroupDisplayName.of("local", null);
@@ -391,7 +392,7 @@ public final class VoiceClientManager {
         handshakeKeyPair = VoiceProtocol.generateEphemeralKeyPair();
         handshakePublicKey = VoiceProtocol.encodePublicKey(handshakeKeyPair.getPublic());
 
-        session = new VoiceClientSession(VoiceClientSession.State.CONNECTING, null, null, null, 0, (byte) 0, 0, 0);
+        session = VoiceClientSession.CONNECTING;
 
         startHandshakeRetry(host);
     }
@@ -422,13 +423,13 @@ public final class VoiceClientManager {
      * includes the receiving player themselves (see {@link #roster}'s own doc).
      */
     public Map<UUID, String> getRosterView() {
-        return Collections.unmodifiableMap(roster);
+        return rosterView;
     }
 
     public synchronized void handleRosterSnapshot(@NotNull VoiceRosterSnapshotPacket packet) {
         roster.clear();
         roster.putAll(packet.getRoster());
-        GtnhVoice.LOG.info("Client voice roster snapshot applied: {}", roster);
+        GtnhVoice.LOG.debug("Client voice roster snapshot applied ({} players)", roster.size());
     }
 
     public synchronized void handleRosterUpdate(@NotNull VoiceRosterUpdatePacket packet) {
@@ -441,26 +442,24 @@ public final class VoiceClientManager {
             VoiceSourceManager mgr = voiceSourceManager;
             if (mgr != null) mgr.removeSource(packet.getPlayerUuid());
         }
-        GtnhVoice.LOG.info(
-            "Client voice roster updated ({} {}): {}",
+        GtnhVoice.LOG.debug(
+            "Client voice roster updated ({} {})",
             packet.getMode() == VoiceRosterUpdatePacket.MODE_ADD ? "ADD" : "REMOVE",
-            packet.getPlayerName(),
-            roster);
+            packet.getPlayerName());
     }
 
-    /** This player's own current voice group display name for the HUD self row - see {@link #groupDisplayName}. */
     public String getGroupDisplayName() {
         return groupDisplayName.text();
     }
 
     public synchronized void handleGroupUpdate(@NotNull VoiceGroupUpdatePacket packet) {
         groupDisplayName = GroupDisplayName.of(packet.getGroupDisplayName(), packet.getGroupDisplayComponentJson());
-        GtnhVoice.LOG.info("Client voice group display name set to '{}'", groupDisplayName);
+        GtnhVoice.LOG.debug("Client voice group display name set to '{}'", groupDisplayName);
     }
 
     public synchronized void handleGroupTable(@NotNull VoiceGroupTablePacket packet) {
         groupTable.replace(packet.getGroupTable());
-        GtnhVoice.LOG.info("Client voice group table applied: {}", groupTable);
+        GtnhVoice.LOG.debug("Client voice group table applied: {}", groupTable);
     }
 
     /**
@@ -509,20 +508,9 @@ public final class VoiceClientManager {
             byte[] sharedSecret = VoiceProtocol.computeSharedSecret(keyPair.getPrivate(), serverPublic);
             key = VoiceProtocol.deriveKey(sharedSecret);
         } catch (Exception e) {
-            // Tear down any still-running previous session first: a ServerHello with a NEW sessionId
-            // but a bad key gets past the duplicate-sessionId short-circuit above, so without this the
-            // old session's UDP client, ping and capture threads would leak while we report DISABLED.
             closeUdp();
             discardHandshakeKeypair();
-            session = new VoiceClientSession(
-                VoiceClientSession.State.DISABLED,
-                "voice key exchange failed: " + e.getMessage(),
-                null,
-                null,
-                0,
-                (byte) 0,
-                0,
-                0);
+            session = VoiceClientSession.disabled("voice key exchange failed: " + e.getMessage());
             GtnhVoice.LOG.error("Voice key exchange failed", e);
             return;
         }
@@ -576,20 +564,9 @@ public final class VoiceClientManager {
                 packet.getFrameSize(),
                 packet.getSampleRate());
         } catch (Exception e) {
-            // Tear down whatever the try started before it threw (udpClient, voiceSourceManager,
-            // ping/capture threads); otherwise they run on as zombies - the capture worker would keep
-            // transmitting mic audio - while the UI reports voice DISABLED.
             closeUdp();
             discardHandshakeKeypair();
-            session = new VoiceClientSession(
-                VoiceClientSession.State.DISABLED,
-                "failed to open UDP: " + e.getMessage(),
-                null,
-                null,
-                0,
-                (byte) 0,
-                0,
-                0);
+            session = VoiceClientSession.disabled("failed to open UDP: " + e.getMessage());
             GtnhVoice.LOG.error("Failed to open voice UDP socket to {}:{}", host, packet.getUdpPort(), e);
         }
     }
@@ -602,7 +579,7 @@ public final class VoiceClientManager {
             + ", reason code "
             + packet.getReason()
             + ")";
-        session = new VoiceClientSession(VoiceClientSession.State.DISABLED, reason, null, null, 0, (byte) 0, 0, 0);
+        session = VoiceClientSession.disabled(reason);
 
         GtnhVoice.LOG.warn("Voice disabled: {}", reason);
     }
@@ -637,15 +614,8 @@ public final class VoiceClientManager {
         if (attempt > HANDSHAKE_MAX_ATTEMPTS) {
             stopHandshakeRetry();
             discardHandshakeKeypair();
-            session = new VoiceClientSession(
-                VoiceClientSession.State.DISABLED,
-                "voice handshake timed out after " + HANDSHAKE_MAX_ATTEMPTS + " attempts (no ServerHello/ServerReject)",
-                null,
-                null,
-                0,
-                (byte) 0,
-                0,
-                0);
+            session = VoiceClientSession.disabled(
+                "voice handshake timed out after " + HANDSHAKE_MAX_ATTEMPTS + " attempts (no ServerHello/ServerReject)");
             GtnhVoice.LOG.warn("Voice handshake to {} timed out after {} attempts", host, HANDSHAKE_MAX_ATTEMPTS);
             return;
         }

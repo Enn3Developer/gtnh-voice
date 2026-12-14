@@ -40,10 +40,15 @@ public final class UdpTransportClient {
 
     private static final Logger LOGGER = LogManager.getLogger(UdpTransportClient.class);
 
-    private final EventLoopGroup workerGroup = new NioEventLoopGroup();
+    private final EventLoopGroup workerGroup = new NioEventLoopGroup(1, r -> {
+        Thread thread = new Thread(r, "gtnhvoice-udp-client");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final UdpPacketListener listener;
 
     private Channel channel;
+    private InetSocketAddress remoteAddress;
     private volatile boolean closed;
 
     public UdpTransportClient(@NotNull UdpPacketListener listener) {
@@ -71,6 +76,7 @@ public final class UdpTransportClient {
         ChannelFuture channelFuture = bootstrap.connect(host, port)
             .sync();
         this.channel = channelFuture.channel();
+        this.remoteAddress = (InetSocketAddress) channel.remoteAddress();
 
         LOGGER.info("UDP transport client connected to {}:{}", host, port);
     }
@@ -82,7 +88,7 @@ public final class UdpTransportClient {
         if (encoded == null) return;
 
         ByteBuf buf = Unpooled.wrappedBuffer(encoded);
-        channel.writeAndFlush(new DatagramPacket(buf, (InetSocketAddress) channel.remoteAddress()));
+        channel.writeAndFlush(new DatagramPacket(buf, remoteAddress));
     }
 
     public void close() {

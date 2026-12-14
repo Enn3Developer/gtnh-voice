@@ -52,15 +52,17 @@ public final class AudioUtil {
      * @param length  The number of samples to process for the calculation.
      * @return The calculated audio level.
      */
-    public static double calculateAudioLevel(short[] samples, int offset, int length) {
-        double rms = 0D; // root mean square (RMS) amplitude
+    private static final double INV_SHORT_MAX_SQ = 1.0D / ((double) Short.MAX_VALUE * Short.MAX_VALUE);
 
-        for (int i = offset; i < length; i++) {
-            double sample = (double) samples[i] / Short.MAX_VALUE;
-            rms += sample * sample;
+    public static double calculateAudioLevel(short[] samples, int offset, int length) {
+        long sumSq = 0L;
+        int end = Math.min(samples.length, offset + length);
+        for (int i = offset; i < end; i++) {
+            long s = samples[i];
+            sumSq += s * s;
         }
 
-        return calculateAudioLevelFromRMS(rms, samples.length);
+        return calculateAudioLevelFromRMS(sumSq * INV_SHORT_MAX_SQ, samples.length);
     }
 
     /**

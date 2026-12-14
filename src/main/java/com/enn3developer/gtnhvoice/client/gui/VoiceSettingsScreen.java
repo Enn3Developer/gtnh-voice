@@ -201,7 +201,7 @@ public class VoiceSettingsScreen extends CustomModularScreen {
         list.child(toggleRow("Denoise", () -> Config.denoiseEnabled, enabled -> {
             Config.denoiseEnabled = enabled;
             Config.save();
-            GtnhVoice.LOG.info("[VoiceSettings] Denoise enabled set to {}", enabled);
+            GtnhVoice.LOG.debug("[VoiceSettings] Denoise enabled set to {}", enabled);
         }));
         list.child(
             buttonRow(
@@ -310,7 +310,7 @@ public class VoiceSettingsScreen extends CustomModularScreen {
                 new ToggleButton().size(MUTE_WIDTH, ROW_HEIGHT)
                     .value(new BoolValue.Dynamic(() -> controller.isMuted(uuid), muted -> {
                         controller.setMuted(uuid, muted);
-                        GtnhVoice.LOG.info("[PlayerVoice] {} muted set to {}", uuid, muted);
+                        GtnhVoice.LOG.debug("[PlayerVoice] {} muted set to {}", uuid, muted);
                     }))
                     .overlay(IKey.dynamic(() -> controller.isMuted(uuid) ? "Unmute" : "Mute")));
     }
@@ -361,18 +361,16 @@ public class VoiceSettingsScreen extends CustomModularScreen {
             : Config.ActivationMode.VOICE_ACTIVATION;
         Config.activationMode = next.name();
         Config.save();
-        GtnhVoice.LOG.info("[VoiceSettings] Activation mode set to {}", next);
+        GtnhVoice.LOG.debug("[VoiceSettings] Activation mode set to {}", next);
     }
 
     @Override
     public void onClose() {
         super.onClose();
-        // The monitor is tab-scoped; closing the screen from the Input tab must not leave it running.
         VoiceClientManager.getInstance()
             .setMicMonitorActive(false);
-        // Single disk write for the sliders' live drag updates (and a safety net for everything else).
         Config.save();
-        GtnhVoice.LOG.info(
+        GtnhVoice.LOG.debug(
             "[VoiceSettings] Saved: volume {}%, mic gain {}%, VA threshold {} dB",
             Config.outputVolume,
             Config.micGain,

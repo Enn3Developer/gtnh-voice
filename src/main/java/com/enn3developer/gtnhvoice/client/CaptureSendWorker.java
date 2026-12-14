@@ -137,13 +137,15 @@ final class CaptureSendWorker extends Thread {
             }
             wasTransmitting = transmitting;
 
-            long now = System.currentTimeMillis();
-            if (now - lastLogTime >= LOG_INTERVAL_MILLIS) {
-                if (framesSent != lastLoggedFramesSent) {
-                    GtnhVoice.LOG.info("[Voice] framesSent={}", framesSent);
-                    lastLoggedFramesSent = framesSent;
+            if (GtnhVoice.LOG.isDebugEnabled()) {
+                long now = System.currentTimeMillis();
+                if (now - lastLogTime >= LOG_INTERVAL_MILLIS) {
+                    if (framesSent != lastLoggedFramesSent) {
+                        GtnhVoice.LOG.debug("[Voice] framesSent={}", framesSent);
+                        lastLoggedFramesSent = framesSent;
+                    }
+                    lastLogTime = now;
                 }
-                lastLogTime = now;
             }
         }
     }
@@ -161,12 +163,11 @@ final class CaptureSendWorker extends Thread {
         if (gainPercent == 100) return frame;
 
         float multiplier = gainPercent / 100f;
-        short[] scaled = new short[frame.length];
         for (int i = 0; i < frame.length; i++) {
             int sample = Math.round(frame[i] * multiplier);
-            scaled[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, sample));
+            frame[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, sample));
         }
-        return scaled;
+        return frame;
     }
 
     private short[] denoise(short[] frame) {

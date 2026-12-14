@@ -27,9 +27,9 @@ public final class AesEncryption implements Encryption {
 
     public static final String CIPHER = "AES/GCM/NoPadding";
 
-    // 96-bit nonce is the GCM-recommended size; 128-bit authentication tag is the maximum/standard.
     private static final int NONCE_LENGTH = 12;
     private static final int GCM_TAG_BITS = 128;
+    private static final int GCM_TAG_BYTES = GCM_TAG_BITS / 8;
 
     private static final ThreadLocal<Cipher> CIPHER_POOL = ThreadLocal.withInitial(() -> {
         try {
@@ -39,10 +39,10 @@ public final class AesEncryption implements Encryption {
         }
     });
 
-    // volatile: encrypt/decrypt run on multiple threads (the cipher pool is ThreadLocal for that
-    // reason), so a key rotation via updateKeyData must be safely published to them.
+    private static final ThreadLocal<SecureRandom> RANDOM_POOL = ThreadLocal.withInitial(SecureRandom::new);
+    private static final ThreadLocal<byte[]> NONCE_SCRATCH = ThreadLocal.withInitial(() -> new byte[NONCE_LENGTH]);
+
     private volatile @NotNull SecretKeySpec key;
-    private final SecureRandom random = new SecureRandom();
 
     public AesEncryption(byte[] keyData) {
         this.key = toAesKey(keyData);
@@ -59,17 +59,22 @@ public final class AesEncryption implements Encryption {
     @Override
     public byte[] encrypt(byte[] data) throws EncryptionException {
         try {
-            byte[] nonce = generateNonce();
+            byte[] nonce = NONCE_SCRATCH.get();
+            RANDOM_POOL.get()
+                .nextBytes(nonce);
 
-            // initialize cipher. A fresh nonce per call is mandatory for GCM: reusing a (key, nonce)
-            // pair is catastrophic, so the nonce is generated here and never reused.
+            byte[] out = new byte[NONCE_LENGTH + data.length + GCM_TAG_BYTES];
+            System.arraycopy(nonce, 0, out, 0, NONCE_LENGTH);
+
             Cipher cipher = CIPHER_POOL.get();
             cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, nonce));
 
-            // encrypt data (ciphertext includes the appended GCM authentication tag)
-            byte[] encrypted = cipher.doFinal(data);
+            int written = cipher.doFinal(data, 0, data.length, out, NONCE_LENGTH);
+            if (written == out.length - NONCE_LENGTH) return out;
 
-            return copyNonceEncrypted(nonce, encrypted);
+            byte[] trimmed = new byte[NONCE_LENGTH + written];
+            System.arraycopy(out, 0, trimmed, 0, trimmed.length);
+            return trimmed;
         } catch (Exception e) {
             throw new EncryptionException("Failed to encrypt data", e);
         }
@@ -77,17 +82,13 @@ public final class AesEncryption implements Encryption {
 
     @Override
     public byte[] decrypt(byte[] encrypted) throws EncryptionException {
+        if (encrypted == null || encrypted.length < NONCE_LENGTH + GCM_TAG_BYTES) {
+            throw new EncryptionException("Encrypted payload too short");
+        }
         try {
-            byte[] nonce = nonceFromEncrypted(encrypted);
-
-            // initialize cipher
             Cipher cipher = CIPHER_POOL.get();
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, nonce));
-
-            encrypted = dataFromEncrypted(encrypted);
-            // doFinal verifies the GCM tag; a mismatch throws (AEADBadTagException), which we surface
-            // as an EncryptionException rather than returning unauthenticated plaintext.
-            return cipher.doFinal(encrypted);
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, encrypted, 0, NONCE_LENGTH));
+            return cipher.doFinal(encrypted, NONCE_LENGTH, encrypted.length - NONCE_LENGTH);
         } catch (Exception e) {
             throw new EncryptionException("Failed to decrypt data", e);
         }
@@ -106,37 +107,5 @@ public final class AesEncryption implements Encryption {
     @Override
     public @NotNull String getName() {
         return CIPHER;
-    }
-
-    private byte[] generateNonce() {
-        byte[] nonce = new byte[NONCE_LENGTH];
-        random.nextBytes(nonce);
-        return nonce;
-    }
-
-    /**
-     * Copies nonce and encrypted data to a new byte array
-     *
-     * @return the byte array
-     */
-    private byte[] copyNonceEncrypted(byte[] nonce, byte[] encrypted) {
-        byte[] nonceEncrypted = new byte[nonce.length + encrypted.length];
-
-        System.arraycopy(nonce, 0, nonceEncrypted, 0, nonce.length);
-        System.arraycopy(encrypted, 0, nonceEncrypted, nonce.length, encrypted.length);
-
-        return nonceEncrypted;
-    }
-
-    private byte[] nonceFromEncrypted(byte[] encrypted) {
-        byte[] nonce = new byte[NONCE_LENGTH];
-        System.arraycopy(encrypted, 0, nonce, 0, nonce.length);
-        return nonce;
-    }
-
-    private byte[] dataFromEncrypted(byte[] encrypted) {
-        byte[] data = new byte[encrypted.length - NONCE_LENGTH];
-        System.arraycopy(encrypted, NONCE_LENGTH, data, 0, data.length);
-        return data;
     }
 }

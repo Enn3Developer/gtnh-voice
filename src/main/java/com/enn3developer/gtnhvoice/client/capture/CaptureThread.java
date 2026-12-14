@@ -32,12 +32,14 @@ public class CaptureThread extends Thread {
     private static final int SAMPLE_RATE = 48_000;
     private static final int FRAME_SIZE = 960; // 20ms @ 48kHz mono
     private static final int DEVICE_BUFFER_SIZE = SAMPLE_RATE; // 1s of headroom between polls
-    private static final long POLL_INTERVAL_MILLIS = 5L;
-    private static final long LOG_INTERVAL_MILLIS = 500L;
+    private static final long MIN_POLL_MILLIS = 2L;
+    private static final long MUTED_WAIT_MILLIS = 50L;
+    private static final long LOG_INTERVAL_MILLIS = 5_000L;
 
     private final BlockingQueue<short[]> frameQueue;
     private final String deviceName;
     private final boolean startMuted;
+    private final Object wakeLock = new Object();
 
     private volatile boolean running = true;
     private volatile boolean muteRequested;
@@ -53,6 +55,9 @@ public class CaptureThread extends Thread {
 
     public void shutdown() {
         running = false;
+        synchronized (wakeLock) {
+            wakeLock.notifyAll();
+        }
         interrupt();
     }
 
@@ -64,6 +69,9 @@ public class CaptureThread extends Thread {
      */
     public void setMuted(boolean muted) {
         muteRequested = muted;
+        synchronized (wakeLock) {
+            wakeLock.notifyAll();
+        }
     }
 
     @Override
@@ -106,7 +114,7 @@ public class CaptureThread extends Thread {
                 muted = applyMuteTransition(device, frameBuffer, muted);
 
                 if (muted) {
-                    if (!sleepPollInterval()) break;
+                    if (!waitMuted()) break;
                     continue;
                 }
 
@@ -114,7 +122,8 @@ public class CaptureThread extends Thread {
                 if (!checkError(device, "alcGetInteger(ALC_CAPTURE_SAMPLES)")) break;
 
                 if (available < FRAME_SIZE) {
-                    if (!sleepPollInterval()) break;
+                    long waitMs = Math.max(MIN_POLL_MILLIS, (FRAME_SIZE - available) * 1000L / SAMPLE_RATE);
+                    if (!sleepMillis(waitMs)) break;
                     continue;
                 }
 
@@ -131,16 +140,18 @@ public class CaptureThread extends Thread {
                     frameQueue.offer(frame);
                 }
 
-                long now = System.currentTimeMillis();
-                if (now - lastLogTime >= LOG_INTERVAL_MILLIS) {
-                    double rmsDb = AudioUtil.calculateAudioLevel(frame, 0, frame.length);
-                    short peak = AudioUtil.getHighestAbsoluteSample(frame);
-                    GtnhVoice.LOG.info(
-                        "[Capture] frames={} lastFrameRmsDb={} lastFramePeak={}",
-                        framesCaptured,
-                        Math.round(rmsDb),
-                        peak);
-                    lastLogTime = now;
+                if (GtnhVoice.LOG.isDebugEnabled()) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastLogTime >= LOG_INTERVAL_MILLIS) {
+                        double rmsDb = AudioUtil.calculateAudioLevel(frame, 0, frame.length);
+                        short peak = AudioUtil.getHighestAbsoluteSample(frame);
+                        GtnhVoice.LOG.debug(
+                            "[Capture] frames={} lastFrameRmsDb={} lastFramePeak={}",
+                            framesCaptured,
+                            Math.round(rmsDb),
+                            peak);
+                        lastLogTime = now;
+                    }
                 }
             }
         } finally {
@@ -179,10 +190,22 @@ public class CaptureThread extends Thread {
         return false;
     }
 
-    /** Sleeps one poll interval; returns {@code false} if interrupted, signalling the loop to exit. */
-    private static boolean sleepPollInterval() {
+    private boolean waitMuted() {
+        synchronized (wakeLock) {
+            if (!running) return false;
+            if (!muteRequested) return true;
+            try {
+                wakeLock.wait(MUTED_WAIT_MILLIS);
+                return running;
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+    }
+
+    private static boolean sleepMillis(long millis) {
         try {
-            Thread.sleep(POLL_INTERVAL_MILLIS);
+            Thread.sleep(millis);
             return true;
         } catch (InterruptedException e) {
             return false;

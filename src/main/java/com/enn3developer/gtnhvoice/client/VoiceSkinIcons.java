@@ -54,6 +54,12 @@ public final class VoiceSkinIcons {
     }
 
     private static ResourceLocation loadedPlayerSkin(Minecraft mc, UUID uuid) {
+        if (mc.thePlayer instanceof AbstractClientPlayer
+            && uuid.equals(
+                mc.thePlayer.getGameProfile()
+                    .getId())) {
+            return ((AbstractClientPlayer) mc.thePlayer).getLocationSkin();
+        }
         if (mc.theWorld == null) return null;
 
         for (EntityPlayer player : mc.theWorld.playerEntities) {

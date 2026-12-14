@@ -3,12 +3,10 @@ package com.enn3developer.gtnhvoice.client.playback;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.LinkedBlockingQueue;
 
 import org.junit.jupiter.api.Test;
 
@@ -50,8 +48,7 @@ class PlaybackThreadReplayTest {
         return new SourceChannelPool.SourceChannel(
             alSource,
             new int[0],
-            new ArrayDeque<>(),
-            new LinkedBlockingQueue<>());
+            new PlaybackManager.SourceState(50, 1f));
     }
 
     @Test

@@ -24,25 +24,43 @@ import com.enn3developer.gtnhvoice.api.server.SourceState;
 public final class RecipientSelection {
 
     private final RoutingContext context;
-    private Predicate<IVoiceSession> predicate = session -> true;
+    private final boolean groupOnly;
+    private boolean excludeSelf;
+    private boolean excludeNoAddress;
+    private boolean matchNone;
+    private boolean hasDimensionFilter;
+    private int requiredDimension;
+    private boolean hasCutoff;
+    private double cutoffX;
+    private double cutoffY;
+    private double cutoffZ;
+    private double cutoffRadiusSq;
+    private Predicate<IVoiceSession> customPredicate;
+    private PlayerSnapshot cachedSpeakerPos;
+    private boolean speakerPosResolved;
     private boolean consumed;
 
     RecipientSelection(@NotNull RoutingContext context) {
+        this(context, false);
+    }
+
+    RecipientSelection(@NotNull RoutingContext context, boolean groupOnly) {
         this.context = context;
+        this.groupOnly = groupOnly;
     }
 
     /** Drops the speaker themselves. Works whether or not the speaker has a position snapshot. */
     public RecipientSelection excludeSelf() {
-        UUID speakerUuid = context.getSpeakerSession()
-            .getPlayerUuid();
-        return filter(
-            session -> !session.getPlayerUuid()
-                .equals(speakerUuid));
+        requireNotConsumed();
+        this.excludeSelf = true;
+        return this;
     }
 
     /** Drops sessions with no UDP address yet. Works whether or not the speaker has a position snapshot. */
     public RecipientSelection excludeNoAddress() {
-        return filter(IVoiceSession::hasUdpAddress);
+        requireNotConsumed();
+        this.excludeNoAddress = true;
+        return this;
     }
 
     /**
@@ -50,10 +68,15 @@ public final class RecipientSelection {
      * speaker has no snapshot, EVERYONE is dropped - positional routing is meaningless without one.
      */
     public RecipientSelection sameDimension() {
+        requireNotConsumed();
         PlayerSnapshot speakerPos = speakerSnapshot();
-        if (speakerPos == null) return filter(session -> false);
-
-        return filter(context.inDimension(speakerPos.getDimensionId()));
+        if (speakerPos == null) {
+            this.matchNone = true;
+            return this;
+        }
+        this.hasDimensionFilter = true;
+        this.requiredDimension = speakerPos.getDimensionId();
+        return this;
     }
 
     /**
@@ -63,16 +86,23 @@ public final class RecipientSelection {
      * no snapshot, EVERYONE is dropped - positional routing is meaningless without one.
      */
     public RecipientSelection cutoffDistance(double cutoff) {
+        requireNotConsumed();
         PlayerSnapshot speakerPos = speakerSnapshot();
-        if (speakerPos == null) return filter(session -> false);
-
-        return filter(
-            context.withinDistanceOf(
-                speakerPos.getX(),
-                speakerPos.getY(),
-                speakerPos.getZ(),
-                speakerPos.getDimensionId(),
-                cutoff));
+        if (speakerPos == null) {
+            this.matchNone = true;
+            return this;
+        }
+        double radiusSq = cutoff * cutoff;
+        this.hasDimensionFilter = true;
+        this.requiredDimension = speakerPos.getDimensionId();
+        if (!this.hasCutoff || radiusSq < this.cutoffRadiusSq) {
+            this.hasCutoff = true;
+            this.cutoffX = speakerPos.getX();
+            this.cutoffY = speakerPos.getY();
+            this.cutoffZ = speakerPos.getZ();
+            this.cutoffRadiusSq = radiusSq;
+        }
+        return this;
     }
 
     /**
@@ -82,7 +112,7 @@ public final class RecipientSelection {
      */
     public RecipientSelection filter(@NotNull Predicate<IVoiceSession> recipientFilter) {
         requireNotConsumed();
-        predicate = predicate.and(recipientFilter);
+        this.customPredicate = this.customPredicate == null ? recipientFilter : this.customPredicate.and(recipientFilter);
         return this;
     }
 
@@ -96,15 +126,33 @@ public final class RecipientSelection {
     public void send(byte sourceState) {
         requireNotConsumed();
         consumed = true;
+        if (matchNone) return;
 
         PlayerSnapshot speakerPos = speakerSnapshot();
         double x = speakerPos == null ? 0 : speakerPos.getX();
         double y = speakerPos == null ? 0 : speakerPos.getY();
         double z = speakerPos == null ? 0 : speakerPos.getZ();
+        UUID speakerUuid = excludeSelf ? context.getSpeakerSession()
+            .getPlayerUuid() : null;
+        java.util.Map<UUID, PlayerSnapshot> positions = hasDimensionFilter ? context.getPositionSnapshot() : null;
 
         for (IVoiceSession session : context.getSessionsByPlayerUuid()
             .values()) {
-            if (!predicate.test(session)) continue;
+            UUID recipientUuid = session.getPlayerUuid();
+            if (excludeSelf && recipientUuid.equals(speakerUuid)) continue;
+            if (excludeNoAddress && !session.hasUdpAddress()) continue;
+            if (groupOnly && !context.isCurrentGroupMember(recipientUuid)) continue;
+            if (hasDimensionFilter) {
+                PlayerSnapshot recipientPos = positions.get(recipientUuid);
+                if (recipientPos == null || recipientPos.getDimensionId() != requiredDimension) continue;
+                if (hasCutoff) {
+                    double dx = recipientPos.getX() - cutoffX;
+                    double dy = recipientPos.getY() - cutoffY;
+                    double dz = recipientPos.getZ() - cutoffZ;
+                    if (dx * dx + dy * dy + dz * dz > cutoffRadiusSq) continue;
+                }
+            }
+            if (customPredicate != null && !customPredicate.test(session)) continue;
 
             context.sendTo(session, sourceState, x, y, z);
         }
@@ -116,9 +164,13 @@ public final class RecipientSelection {
     }
 
     private @Nullable PlayerSnapshot speakerSnapshot() {
-        return context.getPositionSnapshot()
-            .get(
-                context.getSpeakerSession()
-                    .getPlayerUuid());
+        if (!speakerPosResolved) {
+            cachedSpeakerPos = context.getPositionSnapshot()
+                .get(
+                    context.getSpeakerSession()
+                        .getPlayerUuid());
+            speakerPosResolved = true;
+        }
+        return cachedSpeakerPos;
     }
 }

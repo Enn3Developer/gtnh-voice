@@ -3,15 +3,11 @@ package com.enn3developer.gtnhvoice.client.api;
 import com.enn3developer.gtnhvoice.api.client.VoiceFormat;
 
 /**
- * One RBJ-cookbook 2nd-order IIR section (high-pass or low-pass), the DSP behind {@link IPcmChain#highPass} /
- * {@link IPcmChain#lowPass} (and, cascaded, {@link IPcmChain#bandPass}). Coefficients are derived once at
- * construction from the cutoff and Q; {@link #step(double)} runs a Direct-Form-I difference equation whose four
- * state samples ({@code x1,x2,y1,y2}) are the filter's delay line. Stateful and single-threaded by construction:
- * exactly one instance per pipeline, stepped sequentially, so the state fields need no locking.
+ * RBJ-cookbook 2nd-order Direct-Form-I IIR section (high-pass or low-pass). Implements {@link FrameStage}
+ * directly so the 960-sample inner loop keeps delay-line state in registers with zero per-sample dispatch.
  */
-final class Biquad {
+final class Biquad implements FrameStage {
 
-    /** Butterworth (maximally flat) Q, the default when the addon gives no resonance. */
     static final double BUTTERWORTH_Q = 1.0 / Math.sqrt(2.0);
 
     private final double b0;
@@ -59,6 +55,34 @@ final class Biquad {
 
     private static Biquad normalized(double b0, double b1, double b2, double a0, double a1, double a2) {
         return new Biquad(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+    }
+
+    @Override
+    public void process(double[] frame) {
+        double lb0 = b0;
+        double lb1 = b1;
+        double lb2 = b2;
+        double la1 = a1;
+        double la2 = a2;
+        double lx1 = x1;
+        double lx2 = x2;
+        double ly1 = y1;
+        double ly2 = y2;
+
+        for (int i = 0; i < frame.length; i++) {
+            double x = frame[i];
+            double y = lb0 * x + lb1 * lx1 + lb2 * lx2 - la1 * ly1 - la2 * ly2;
+            lx2 = lx1;
+            lx1 = x;
+            ly2 = ly1;
+            ly1 = y;
+            frame[i] = y;
+        }
+
+        x1 = lx1;
+        x2 = lx2;
+        y1 = ly1;
+        y2 = ly2;
     }
 
     double step(double x) {
