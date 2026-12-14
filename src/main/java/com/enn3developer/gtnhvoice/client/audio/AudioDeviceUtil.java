@@ -9,11 +9,7 @@ import org.lwjgl.openal.ALUtil;
 
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 
-/**
- * Static ALC device enumeration, shared by the capture and playback sides so both list devices the same way.
- * Safe to call from any thread: device enumeration is a query against no particular device/context (mirrors
- * {@code CaptureThread}'s existing capture-device enumeration, which already runs this way).
- */
+/** Thread-safe OpenAL ALC device enumeration helpers. */
 @Lwjgl3Aware
 public final class AudioDeviceUtil {
 
@@ -24,10 +20,6 @@ public final class AudioDeviceUtil {
         return devices == null ? Collections.emptyList() : devices;
     }
 
-    /**
-     * Output devices via {@code ALC_ENUMERATE_ALL_EXT} (lists every physical device, not just OpenAL-preferred
-     * ones), falling back to the plain {@code ALC_DEVICE_SPECIFIER} list if that extension isn't present.
-     */
     public static List<String> listOutputDevices() {
         List<String> devices = ALUtil.getStringList(0L, ALC11.ALC_ALL_DEVICES_SPECIFIER);
         if (devices == null || devices.isEmpty()) {

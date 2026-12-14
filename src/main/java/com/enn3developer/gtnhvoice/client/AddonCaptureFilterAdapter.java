@@ -7,19 +7,7 @@ import com.enn3developer.gtnhvoice.api.client.ICapturePcmFilter;
 import com.enn3developer.gtnhvoice.api.client.VoiceFormat;
 import com.enn3developer.gtnhvoice.core.api.util.LogThrottle;
 
-/**
- * Wraps one addon's public {@link ICapturePcmFilter} as an internal {@link CapturePcmFilter} - the adapter
- * {@link VoiceClientManager#attachAddonCaptureFilter} registers on the durable {@link CapturePcmFilterChain},
- * and the opaque handle it returns. Lives beside the internals it wraps so the internal filter type stays
- * package-private; the capture twin of {@code AddonFilterAdapter} in the playback package.
- * <p>
- * Delivers the public contract's failure isolation with per-addon attribution: a delegate that throws, returns
- * {@code null}, or returns a wrong-length array is skipped for that frame - the input frame passes through
- * unchanged - with an error log attributed to the addon name and throttled per adapter (one slot per
- * {@value #ERROR_LOG_INTERVAL_MILLIS}ms each), so broken addons never share or starve a log slot. Because
- * nothing escapes and the output is always a valid frame, {@link CapturePcmFilterChain}'s own isolation stays
- * a second net that never fires for wrapped addons.
- */
+/** Isolating adapter wrapping an addon's {@link ICapturePcmFilter} for {@link CapturePcmFilterChain}. */
 final class AddonCaptureFilterAdapter implements CapturePcmFilter {
 
     private static final long ERROR_LOG_INTERVAL_MILLIS = 1_000L;

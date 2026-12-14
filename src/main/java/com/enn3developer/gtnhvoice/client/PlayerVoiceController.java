@@ -7,12 +7,7 @@ import org.jetbrains.annotations.Nullable;
 import com.enn3developer.gtnhvoice.client.playback.PlaybackManager;
 import com.enn3developer.gtnhvoice.client.source.VoiceSourceManager;
 
-/**
- * Control-API entry point for the Players GUI, mirroring {@code AudioDeviceController}: every setter updates the
- * persistent {@link PlayerVoiceSettings} source of truth and, if a voice session is currently active, live-pushes
- * the change to the running {@link PlaybackManager}. Mute needs no live push - the UDP receive path
- * ({@code VoiceClientManager#onUdpPacket}) reads {@link PlayerVoiceSettings#isMuted} directly on the next packet.
- */
+/** Persists and live-applies per-player volume/mute settings for the Players GUI. */
 public final class PlayerVoiceController {
 
     private static final PlayerVoiceController INSTANCE = new PlayerVoiceController();
@@ -33,10 +28,6 @@ public final class PlayerVoiceController {
             .isMuted(uuid);
     }
 
-    /**
-     * Live volume hotswap: persists the new value and, if {@code uuid} currently has an active AL source, posts a
-     * gain update to the playback thread so the change is audible immediately.
-     */
     public void setVolume(UUID uuid, float volume) {
         PlayerVoiceSettings.getInstance()
             .setVolume(uuid, volume);

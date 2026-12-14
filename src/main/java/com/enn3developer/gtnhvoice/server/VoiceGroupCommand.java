@@ -13,13 +13,7 @@ import com.enn3developer.gtnhvoice.api.server.group.IGroup;
 import com.enn3developer.gtnhvoice.server.group.GlobalGroup;
 import com.enn3developer.gtnhvoice.server.group.GroupManager;
 
-/**
- * {@code /voicegroup <join|leave> global}: op-only membership toggle of the sender's own global-group
- * membership (local is implicit and not joinable/leavable; multi-group membership means joining global no
- * longer leaves anything). Server-authoritative like all membership changes - it goes straight through
- * {@link GroupManager#join}/{@link GroupManager#leave} (whose listener syncs the new top-priority label to the
- * HUD). Runs on the server thread; dedicated-server-safe, no client classes touched.
- */
+/** {@code /voicegroup <join|leave> global} — op-only toggle for the built-in global voice group. */
 public class VoiceGroupCommand extends CommandBase {
 
     private static final String JOIN = "join";
@@ -52,8 +46,6 @@ public class VoiceGroupCommand extends CommandBase {
         if (args.length != 2) throw new WrongUsageException(getCommandUsage(sender));
         boolean join = args[0].equals(JOIN);
         if (!join && !args[0].equals(LEAVE)) throw new WrongUsageException(getCommandUsage(sender));
-        // Explicit whitelist: this command only ever toggles the built-in global group. Groups other mods
-        // registerGroup()ed are reachable through byName(), but their membership is theirs to manage.
         if (!args[1].equals(GlobalGroup.NAME)) throw new WrongUsageException(getCommandUsage(sender));
 
         GroupManager groupManager = VoiceServerManager.getInstance()

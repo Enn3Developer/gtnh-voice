@@ -10,13 +10,7 @@ import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 
-/**
- * Publishes the local player's absolute eye position and look direction to the active session's
- * {@link VoiceSourceManager} every client tick, driving the shared AL listener. Mirrors the position-snapshot
- * discipline used server-side: the audio thread never reads live MC world state directly, only this published
- * snapshot. Must be public: FML's ASM event bus subscriber scanning throws {@link IllegalAccessError} on non-public
- * listener classes under lwjgl3ify.
- */
+/** Publishes the local player's eye position and look vector to OpenAL each client tick. */
 public class VoiceListenerTickHandler {
 
     public void register() {

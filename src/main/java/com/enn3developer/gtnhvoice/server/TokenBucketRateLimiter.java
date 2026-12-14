@@ -4,19 +4,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
-/**
- * Per-key token-bucket rate limiter. Each event costs one token; a key starts with a full burst and
- * refills at a slow steady rate, so a legitimate burst passes while a sustained overload is dropped cheaply -
- * before any expensive work (ECDH/HKDF and enqueue on the handshake path, or audio fan-out on the
- * UDP path). Two instances gate the voice server: one on the reliable-channel {@code ClientHello}
- * handshake (finding #9 - a burst froze the server ~34s running per-hello ECDH on the IO thread), one
- * on the serverbound UDP audio relay (a burst was amplified out to every in-range player).
- * <p>
- * A single player's events all arrive on that connection's one IO/UDP thread, so per-bucket contention
- * is nil in practice; the {@code synchronized} block only guards the rare cross-thread case and stays a
- * cheap uncontended lock on the hot path. MC-free by design so it is unit-testable with an injected
- * clock.
- */
+/** Per-key token-bucket rate limiter. */
 final class TokenBucketRateLimiter {
 
     private final int capacity;
@@ -34,17 +22,12 @@ final class TokenBucketRateLimiter {
         this.clock = clock;
     }
 
-    /**
-     * Charges one token for {@code key}. Returns {@code true} if a token was available (allow the
-     * event), {@code false} once the key has drained its burst and outrun the refill (drop it).
-     */
     boolean tryAcquire(UUID key) {
         long now = clock.getAsLong();
         Bucket bucket = buckets.computeIfAbsent(key, k -> new Bucket(capacity, now));
         return bucket.tryAcquire(now, capacity, tokensPerMilli);
     }
 
-    /** Drops a key's bucket on logout so the map does not grow with churned-through UUIDs. */
     void forget(UUID key) {
         buckets.remove(key);
     }
