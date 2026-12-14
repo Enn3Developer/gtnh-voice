@@ -96,7 +96,7 @@ jobs:
             exit 1
           fi
 
-          if ! grep --quiet --fixed-strings 'I am GTNH Voice' server.log; then
+          if ! grep --quiet --fixed-strings 'Loading GTNH Voice' server.log; then
             echo 'Server started but gtnhvoice never initialised' >&2
             exit 1
           fi
