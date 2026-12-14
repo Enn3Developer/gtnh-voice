@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-14
+
+Fully compatible with 0.11.0 clients, servers, and addons: the voice protocol stays at v7 and the public API is unchanged.
+
+### Changed
+
+- **Audio & network performance**: zero-copy UDP packet decoding, single-thread Netty event loops, reusable AES-GCM/codec buffers, and lower-allocation server routing, capture, RNNoise, Opus, DSP, and OpenAL playback hot paths
+- **Shared voice decoder thread**: consolidated up to 64 per-speaker decode threads into a single `gtnhvoice-decoder` thread
+- **HUD & client rendering**: lock-free steady-state localized group-name reads, cached per-group names, and zero-allocation per-frame HUD animations and rendering
+- **Codebase cleanup**: consolidated client packet handlers and gated filter wrappers, eliminated duplicate RMS calculations and config parsing, fixed O(N²) session teardown on server stop, and removed 6 unused legacy encryption/codec classes
+
 ## [0.11.0] - 2026-10-13
 
 Update servers and clients together: this release moves the voice protocol from 6 to 7, so the voice handshake rejects a 0.10.x client on a 0.11.0 server, and a 0.11.0 client on a 0.10.x server. Addons built against 0.10.1 keep loading.
