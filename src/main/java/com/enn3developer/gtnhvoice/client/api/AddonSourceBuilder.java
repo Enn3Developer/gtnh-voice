@@ -6,11 +6,6 @@ import com.enn3developer.gtnhvoice.api.client.IAddonSource;
 import com.enn3developer.gtnhvoice.api.client.IAddonSourceBuilder;
 import com.enn3developer.gtnhvoice.api.client.VoiceFormat;
 
-/**
- * The one {@code IAddonSourceBuilder} implementation. Validates every setter eagerly (fail at the call site) and
- * converts the buffer length to a whole-frame queue capacity at {@link #create()}. Not thread-safe - a builder is
- * a short-lived, single-caller object; only the created {@link AddonSource} is shared.
- */
 final class AddonSourceBuilder implements IAddonSourceBuilder {
 
     static final float MAX_GAIN = 2.0f;
@@ -53,8 +48,10 @@ final class AddonSourceBuilder implements IAddonSourceBuilder {
     @Override
     public IAddonSourceBuilder bufferMillis(int millis) {
         requireNotConsumed();
-        if (millis < MIN_BUFFER_MILLIS || millis > MAX_BUFFER_MILLIS) throw new IllegalArgumentException(
-            "bufferMillis must be within " + MIN_BUFFER_MILLIS + ".." + MAX_BUFFER_MILLIS + ": " + millis);
+        if (millis < MIN_BUFFER_MILLIS || millis > MAX_BUFFER_MILLIS) {
+            throw new IllegalArgumentException(
+                "bufferMillis must be within " + MIN_BUFFER_MILLIS + ".." + MAX_BUFFER_MILLIS + ": " + millis);
+        }
         bufferMillis = millis;
         return this;
     }
@@ -68,11 +65,10 @@ final class AddonSourceBuilder implements IAddonSourceBuilder {
         return new AddonSource(addonName, UUID.randomUUID(), distance, capacity, gain, positional);
     }
 
-    /** Shared with {@link AddonSource#setGain} so builder and live updates reject the same range. */
     static float validateGain(float gain) {
-        // Negated range check so NaN is rejected too.
-        if (!(gain >= 0f && gain <= MAX_GAIN))
+        if (!(gain >= 0f && gain <= MAX_GAIN)) {
             throw new IllegalArgumentException("gain must be within 0.." + MAX_GAIN + ": " + gain);
+        }
         return gain;
     }
 

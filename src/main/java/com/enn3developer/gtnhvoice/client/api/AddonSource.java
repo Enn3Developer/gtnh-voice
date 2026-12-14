@@ -11,20 +11,8 @@ import com.enn3developer.gtnhvoice.api.client.IAddonSource;
 import com.enn3developer.gtnhvoice.api.client.VoiceFormat;
 import com.enn3developer.gtnhvoice.client.playback.PlaybackManager;
 
-/**
- * The one {@code IAddonSource} implementation. Holds the source's desired state (gain, mode, position) and
- * resolves the live session's {@link PlaybackManager} on every call - a null manager IS the no-session case, as in
- * {@link VoiceAddon}. {@link #write} re-issues the idempotent {@code createSource} per frame, exactly like
- * {@code VoiceSource#handleAudio}: that single call is what recreates the AL source after a reconnect or an
- * output-device/HRTF rebuild, with no session or rebuild bookkeeping here.
- * <p>
- * Threading: all state is volatile and replaced wholesale (the position array is never mutated), so setters are
- * safe from any thread, concurrently with a blocked writer.
- */
 final class AddonSource implements IAddonSource {
 
-    // How long each blocking offer waits before re-checking that the session and this source are still alive -
-    // a session stop clears the manager's queue map, and a queue nobody drains would otherwise block forever.
     private static final long OFFER_SLICE_MILLIS = 50L;
 
     private final String addonName;
@@ -54,16 +42,16 @@ final class AddonSource implements IAddonSource {
     @Override
     public boolean write(@NotNull short[] frame) throws InterruptedException {
         Objects.requireNonNull(frame, "frame");
-        if (frame.length != VoiceFormat.FRAME_SAMPLES) throw new IllegalArgumentException(
-            "frame must be " + VoiceFormat.FRAME_SAMPLES + " samples, got " + frame.length);
+        if (frame.length != VoiceFormat.FRAME_SAMPLES) {
+            throw new IllegalArgumentException(
+                "frame must be " + VoiceFormat.FRAME_SAMPLES + " samples, got " + frame.length);
+        }
         if (closed) throw new IllegalStateException("addon source " + id + " of '" + addonName + "' is closed");
 
         PlaybackManager playback = VoiceAddon.livePlaybackManager();
         if (playback == null) return false;
 
         playback.createSource(id, distance, gain, queueCapacity);
-        // Re-check after creating: a close() racing past the entry check has either already destroyed (and our
-        // create resurrected the source - undo it here) or will destroy after this read, ordered after our create.
         if (closed) {
             playback.destroySource(id);
             return false;
@@ -125,6 +113,6 @@ final class AddonSource implements IAddonSource {
 
         PlaybackManager playback = VoiceAddon.livePlaybackManager();
         if (playback != null) playback.destroySource(id);
-        GtnhVoice.LOG.info("[AddonSource] Closed {} of '{}'", id, addonName);
+        GtnhVoice.LOG.debug("[AddonSource] Closed {} of '{}'", id, addonName);
     }
 }

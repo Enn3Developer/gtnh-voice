@@ -16,7 +16,6 @@ import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 public class ClientProxy extends CommonProxy {
 
     private final CaptureManager captureManager = new CaptureManager();
-    // Addon activations reach the gate through the API backend's registry; mute is the capture device's own state.
     private final ActivationGate activationGate = new ActivationGate(
         ClientApiBackend.getInstance()
             .keyedActivations(),
@@ -45,14 +44,9 @@ public class ClientProxy extends CommonProxy {
             .bindActivationGate(activationGate);
         micMuteKeyHandler.bindCaptureManager(captureManager);
 
-        // Before the first session can ever start: sessionStarted is what wires stored addon-API bundles onto
-        // each fresh per-session PlaybackManager, so the bridge's session listener must already be registered.
         ClientApiBackend.getInstance()
             .initSessionBridging();
 
-        // super.preInit() above already ran Config.synchronizeConfiguration, so this is the persisted value, not
-        // the compile-time default - captureManager is constructed before preInit fires (FML processes @SidedProxy
-        // during the construction phase), so it can't safely read Config itself at field-init time.
         audioDeviceController.bindCaptureManager(captureManager);
         captureManager.setInputDevice(Config.getInputDeviceOrNull());
     }

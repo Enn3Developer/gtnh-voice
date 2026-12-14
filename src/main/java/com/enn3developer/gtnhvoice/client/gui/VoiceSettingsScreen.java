@@ -41,25 +41,7 @@ import com.enn3developer.gtnhvoice.client.VoiceSkinIcons;
 import com.enn3developer.gtnhvoice.client.api.ClientApiBackend;
 import com.enn3developer.gtnhvoice.client.audio.AudioDeviceController;
 
-/**
- * The client voice settings screen (ModularUI2), tabbed via {@link PagedWidget}/{@link PageButton}:
- * <ul>
- * <li><b>Output</b> (default): master volume, output device, HRTF, and the per-player volume/mute rows.</li>
- * <li><b>Input</b>: activation mode, mic gain, VA threshold, denoise, input device. While this tab is active
- * the mic monitor runs (see {@link VoiceClientManager#setMicMonitorActive}): every other voice source is muted
- * and the user's own processed mic plays back - gated behind VA in VOICE_ACTIVATION mode (hear yourself exactly
- * when you'd transmit), ungated in PUSH_TO_TALK - so thresholds and gain can be tuned by ear.</li>
- * <li><b>Addons</b>: read-only list of registered client addons (name + description).</li>
- * </ul>
- * A status line above the tabs always shows whether a voice session is up (green) or not (red) - the live
- * controls and the mic monitor need one. Every control reads its current value from {@link Config}/{@link AudioDeviceController}
- * through dynamic value bindings and applies changes immediately - device/HRTF changes go through
- * {@link AudioDeviceController} (which already hotswaps live and persists), toggles/cycles set the
- * {@link Config} field and call {@link Config#save()} on click, sliders update the field live on every drag
- * tick (volume/gain also push onto the live session) and rely on the single {@link #onClose()} save (not per
- * tick, to avoid hammering disk I/O at ~60 writes/sec while dragging). Opened by
- * {@link VoiceSettingsKeyHandler}.
- */
+/** Tabbed ModularUI2 client voice settings screen (Output, Input + mic monitor, Addons). */
 public class VoiceSettingsScreen extends CustomModularScreen {
 
     private static final int ROW_HEIGHT = 16;
@@ -82,7 +64,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
     @Override
     public @NotNull ModularPanel buildUI(ModularGuiContext context) {
         AudioDeviceController controller = AudioDeviceController.getInstance();
-        // Refresh on every open - devices can change between openings.
         List<String> inputDevices = withDefaultOption(controller.listInputDevices());
         List<String> outputDevices = withDefaultOption(controller.listOutputDevices());
 
@@ -113,8 +94,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
                         new PagedWidget<>().widthRel(1f)
                             .expanded()
                             .controller(tabController)
-                            // Also fired with the initial page on init, so the monitor state is always in sync
-                            // with the visible tab - including the OUTPUT_TAB default turning it off.
                             .onPageChange(
                                 page -> VoiceClientManager.getInstance()
                                     .setMicMonitorActive(page == INPUT_TAB))
@@ -145,11 +124,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
             .overlay(IKey.str(label));
     }
 
-    /**
-     * The Output tab: everything the player hears - master volume, device, HRTF, per-player rows. One flat
-     * scrollable list, the player rows inline rather than in a nested scroll area, so however long the roster
-     * gets the page scrolls as a whole and the pinned Done button below is never painted over.
-     */
     private static IWidget outputPage(AudioDeviceController controller, List<String> outputDevices) {
         ListWidget<IWidget, ?> list = GuiWidgets.spacedList();
         list.child(sliderRow("Volume", 0, 100, () -> Config.outputVolume, value -> {
@@ -175,10 +149,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
         return list.sizeRel(1f);
     }
 
-    /**
-     * The Input tab: everything about the mic. While this page is the active one, the mic monitor is live -
-     * the page itself carries no monitor controls, {@code onPageChange} drives it.
-     */
     private static IWidget inputPage(AudioDeviceController controller, List<String> inputDevices) {
         ListWidget<IWidget, ?> list = GuiWidgets.spacedList();
         list.child(buttonRow(VoiceSettingsScreen::activationModeLabel, VoiceSettingsScreen::cycleActivationMode));
@@ -210,7 +180,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
         return list.sizeRel(1f);
     }
 
-    /** The Addons tab: read-only name + description rows off the registered addon handles. */
     private static IWidget addonsPage() {
         List<IVoiceAddon> addons = ClientApiBackend.getInstance()
             .addonsView();
@@ -226,10 +195,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
         return list.sizeRel(1f);
     }
 
-    /**
-     * Name line plus the full description wrapped below it - the row grows to fit
-     * ({@code coverChildrenHeight}), so everything is readable at all times with no scrolling or hover tricks.
-     */
     private static IWidget addonRow(IVoiceAddon addon) {
         Flow row = Flow.column()
             .widthRel(1f)
@@ -248,7 +213,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
         return row;
     }
 
-    /** Appends the per-player volume/mute rows off the current roster snapshot (excluding self), name-sorted. */
     private static void appendPlayerRows(ListWidget<IWidget, ?> list) {
         UUID selfUuid = Minecraft.getMinecraft().thePlayer.getGameProfile()
             .getId();
@@ -274,10 +238,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
         }
     }
 
-    /**
-     * One roster row. The controls capture their player's {@code UUID} in their value bindings, so volume/mute
-     * changes route straight to {@link PlayerVoiceController} without any id-lookup table.
-     */
     private static IWidget playerRow(UUID uuid, String name) {
         PlayerVoiceController controller = PlayerVoiceController.getInstance();
         return Flow.row()
@@ -287,8 +247,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
             .crossAxisAlignment(Alignment.CrossAxis.CENTER)
             .child(new PlayerHeadWidget(uuid, name).size(HEAD_SIZE))
             .child(
-                // Pre-truncated to the column width - no scrolling, no hover behavior; MC names cap at 16
-                // chars, so the cut only ever hits the longest few.
                 new TextWidget<>(
                     IKey.str(
                         Minecraft.getMinecraft().fontRenderer.trimStringToWidth(name, NAME_WIDTH - 2)))
@@ -315,7 +273,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
                     .overlay(IKey.dynamic(() -> controller.isMuted(uuid) ? "Unmute" : "Mute")));
     }
 
-    /** A full-width button whose label re-evaluates every frame and whose click runs {@code onClick}. */
     private static IWidget buttonRow(Supplier<String> label, Runnable onClick) {
         return new ButtonWidget<>().widthRel(1f)
             .height(ROW_HEIGHT)
@@ -326,7 +283,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
             });
     }
 
-    /** A full-width ON/OFF toggle bound live to a {@link Config} boolean. */
     private static IWidget toggleRow(String label, BooleanSupplier getter, BooleanConsumer setter) {
         return new ToggleButton().widthRel(1f)
             .height(ROW_HEIGHT)
@@ -334,7 +290,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
             .overlay(IKey.dynamic(() -> label + ": " + (getter.getAsBoolean() ? "ON" : "OFF")));
     }
 
-    /** Label + slider + live value readout; the setter fires on every drag tick (in-memory updates only). */
     private static IWidget sliderRow(String label, double min, double max, DoubleSupplier getter, DoubleConsumer setter,
         Supplier<String> valueLabel) {
         return Flow.row()
@@ -387,10 +342,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
         return device == null ? "System Default" : device;
     }
 
-    /**
-     * {@code null} (system default) followed by every enumerated device name, so cycling always includes an
-     * explicit "go back to default" step even if enumeration is empty or fails.
-     */
     private static List<String> withDefaultOption(List<String> devices) {
         List<String> options = new ArrayList<>(devices.size() + 1);
         options.add(null);
@@ -404,10 +355,6 @@ public class VoiceSettingsScreen extends CustomModularScreen {
         return options.get(nextIndex);
     }
 
-    /**
-     * Face+hat head icon rendered through the shared {@link VoiceSkinIcons} resolver/drawer (also used by the
-     * HUD); drawn at the widget's local origin, which MUI2's viewport transform has already positioned.
-     */
     private static final class PlayerHeadWidget extends Widget<PlayerHeadWidget> {
 
         private final UUID uuid;

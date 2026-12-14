@@ -8,12 +8,6 @@ import org.jetbrains.annotations.Nullable;
 import com.enn3developer.gtnhvoice.api.client.IAddonBuilder;
 import com.enn3developer.gtnhvoice.api.client.IVoiceAddon;
 
-/**
- * The one {@code IAddonBuilder} implementation: accumulates the optional description, then hands the whole
- * registration to {@link ClientApiBackend#registerAddon}, which owns the name-uniqueness check - so an
- * abandoned builder never claims its name. Not thread-safe within one instance, like the registration-bundle
- * builders: a builder is a local, single-threaded assembly convenience.
- */
 final class AddonBuilder implements IAddonBuilder {
 
     private final ClientApiBackend backend;

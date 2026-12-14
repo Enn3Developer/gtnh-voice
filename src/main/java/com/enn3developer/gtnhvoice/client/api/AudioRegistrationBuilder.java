@@ -1,7 +1,6 @@
 package com.enn3developer.gtnhvoice.client.api;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -18,16 +17,6 @@ import com.enn3developer.gtnhvoice.api.client.IPlaybackPcmFilter;
 import com.enn3developer.gtnhvoice.api.client.IRegistration;
 import com.enn3developer.gtnhvoice.api.client.ISourceEvent;
 
-/**
- * The one {@code IAudioRegistrationBuilder} implementation. Per-event callbacks are adapted into single-method
- * {@code IAudioLifecycleListener} overrides as they arrive, so one list preserves exact registration order
- * across whole listeners and callbacks alike; {@link #done()} collapses that list into the bundle's single
- * assembled listener (unwrapped when there is exactly one part, {@link CompositeLifecycleListener} otherwise).
- * Playback filters of every kind land in one list in call order: raw {@link IPlaybackPcmFilter}s are adapted to
- * the {@link IPlaybackFrameFilter} shape on the way in (they get {@code frame.sourceId()}, exactly what they always
- * got), so registration order across kinds is preserved by construction.
- * Not thread-safe - a builder is a short-lived, single-caller object; only the activated bundle is shared.
- */
 final class AudioRegistrationBuilder implements IAudioRegistrationBuilder {
 
     private static final int MAX_AUXILIARY_SENDS = 8;
@@ -49,8 +38,7 @@ final class AudioRegistrationBuilder implements IAudioRegistrationBuilder {
     @Override
     public IAudioRegistrationBuilder lifecycle(@NotNull IAudioLifecycleListener listener) {
         requireNotConsumed();
-        Objects.requireNonNull(listener, "listener");
-        listenerParts.add(listener);
+        listenerParts.add(Objects.requireNonNull(listener, "listener"));
         return this;
     }
 
@@ -135,8 +123,7 @@ final class AudioRegistrationBuilder implements IAudioRegistrationBuilder {
     @Override
     public IAudioRegistrationBuilder playbackFrameFilter(@NotNull IPlaybackFrameFilter filter) {
         requireNotConsumed();
-        Objects.requireNonNull(filter, "filter");
-        playbackFilters.add(filter);
+        playbackFilters.add(Objects.requireNonNull(filter, "filter"));
         return this;
     }
 
@@ -146,12 +133,8 @@ final class AudioRegistrationBuilder implements IAudioRegistrationBuilder {
         Objects.requireNonNull(spec, "spec");
         PcmChainRecorder recorder = PcmChainRecorder.forPlayback(addonName);
         spec.accept(recorder);
-        // compile() throws IllegalArgumentException on an empty spec - fail fast at the call site.
         ChainPlaybackFilter chainFilter = new ChainPlaybackFilter(recorder.compile());
         playbackFilters.add(chainFilter);
-        // The chain's per-source pipeline cleanup is a MOD-owned concern, kept out of the addon's listener parts
-        // on purpose: the bridge wires it off its own isolated ChainPlaybackCleanupListener, so a throwing addon
-        // lifecycle part can never abort the eviction and leak pipelines. Just record the filter here.
         chainFilters.add(chainFilter);
         return this;
     }
@@ -159,7 +142,6 @@ final class AudioRegistrationBuilder implements IAudioRegistrationBuilder {
     @Override
     public IAudioRegistrationBuilder initiallyEnabled(boolean enabled) {
         requireNotConsumed();
-        // Per-bundle scalar, last call wins - not an accumulating listener/filter.
         initiallyEnabled = enabled;
         return this;
     }
@@ -167,9 +149,10 @@ final class AudioRegistrationBuilder implements IAudioRegistrationBuilder {
     @Override
     public IAudioRegistrationBuilder auxiliarySends(int sends) {
         requireNotConsumed();
-        if (sends < 1 || sends > MAX_AUXILIARY_SENDS) throw new IllegalArgumentException(
-            "auxiliarySends for '" + addonName + "' must be in [1, " + MAX_AUXILIARY_SENDS + "], got " + sends);
-        // Repeated calls keep the strongest requirement, not the last one (see the interface contract).
+        if (sends < 1 || sends > MAX_AUXILIARY_SENDS) {
+            throw new IllegalArgumentException(
+                "auxiliarySends for '" + addonName + "' must be in [1, " + MAX_AUXILIARY_SENDS + "], got " + sends);
+        }
         auxiliarySends = Math.max(auxiliarySends, sends);
         return this;
     }
@@ -177,19 +160,20 @@ final class AudioRegistrationBuilder implements IAudioRegistrationBuilder {
     @Override
     public IRegistration done() {
         requireNotConsumed();
-        if (listenerParts.isEmpty() && playbackFilters.isEmpty() && auxiliarySends == 0)
+        if (listenerParts.isEmpty() && playbackFilters.isEmpty() && auxiliarySends == 0) {
             throw new IllegalStateException(
                 "empty registration for '" + addonName
                     + "': add a listener, callback, filter or auxiliarySends before done()");
+        }
         consumed = true;
 
         FilterGate gate = new FilterGate(initiallyEnabled);
         AudioRegistrationBundle bundle = new AudioRegistrationBundle(
             addonName,
             assembleListener(),
-            Collections.unmodifiableList(new ArrayList<>(playbackFilters)),
+            List.copyOf(playbackFilters),
             auxiliarySends,
-            Collections.unmodifiableList(new ArrayList<>(chainFilters)),
+            List.copyOf(chainFilters),
             gate);
         backend.addAudioBundle(bundle);
         return new Registration(gate, () -> backend.removeAudioBundle(bundle));
@@ -198,11 +182,13 @@ final class AudioRegistrationBuilder implements IAudioRegistrationBuilder {
     private IAudioLifecycleListener assembleListener() {
         if (listenerParts.isEmpty()) return null;
         if (listenerParts.size() == 1) return listenerParts.get(0);
-        return new CompositeLifecycleListener(new ArrayList<>(listenerParts));
+        return new CompositeLifecycleListener(List.copyOf(listenerParts));
     }
 
     private void requireNotConsumed() {
-        if (consumed) throw new IllegalStateException(
-            "registration builder for '" + addonName + "' is single-use and was already done() - open a new one");
+        if (consumed) {
+            throw new IllegalStateException(
+                "registration builder for '" + addonName + "' is single-use and was already done() - open a new one");
+        }
     }
 }

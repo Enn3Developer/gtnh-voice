@@ -5,12 +5,6 @@ import java.util.UUID;
 
 import com.enn3developer.gtnhvoice.api.client.IAudioLifecycleListener;
 
-/**
- * Fans one bundle's accumulated parts (whole listeners and per-event callback adapters, in exact builder
- * registration order) out as the single assembled listener {@link AudioRegistrationBundle} stores. Deliberately
- * no per-part isolation: everything in a bundle is one addon's own code, and the dispatch layer isolates per
- * bundle - a part that throws aborts the rest of ITS OWN bundle for that event, nobody else's.
- */
 final class CompositeLifecycleListener implements IAudioLifecycleListener {
 
     private final List<IAudioLifecycleListener> parts;

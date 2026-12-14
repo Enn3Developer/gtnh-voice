@@ -12,14 +12,7 @@ import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 
-/**
- * Opens {@link VoiceSettingsScreen} on a dedicated keybind, defaulting to comma ({@code ,}) - unused by vanilla,
- * rebindable via Controls like any other key. Only opens over the in-game HUD, not over another already-open
- * screen, mirroring how vanilla's own GUI-opening keys behave.
- * <p>
- * Must be public: FML's ASM event bus subscriber scanning throws {@link IllegalAccessError} on non-public listener
- * classes under lwjgl3ify.
- */
+/** Opens {@link VoiceSettingsScreen} on keybind (default comma). */
 public class VoiceSettingsKeyHandler {
 
     private static final String CATEGORY = "key.categories.gtnhvoice";
