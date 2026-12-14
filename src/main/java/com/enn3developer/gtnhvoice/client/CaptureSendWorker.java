@@ -118,10 +118,10 @@ final class CaptureSendWorker extends Thread {
             frame = denoise(frame);
             frame = pcmFilterChain.apply(frame);
 
-            // Publish the processed frame's level (dB) for the HUD's mic meter - same signal the gate measures.
-            micLevelSink.accept(AudioUtil.calculateAudioLevel(frame, 0, frame.length));
+            double levelDb = AudioUtil.calculateAudioLevel(frame, 0, frame.length);
+            micLevelSink.accept(levelDb);
 
-            UUID activationId = activationGate.transmitAs(frame); // null: the gate is closed for this frame
+            UUID activationId = activationGate.transmitAs(frame, levelDb);
             boolean transmitting = activationId != null;
 
             // In VA mode the monitor follows the gate - you hear yourself exactly when you'd transmit, which

@@ -92,26 +92,23 @@ public class ActivationGate {
         pushToTalkKeyDown = pushToTalkKey.getIsKeyPressed();
     }
 
-    /**
-     * Called from {@link CaptureSendWorker} for every captured frame: the activation id to send it under, or
-     * {@code null} to drop it - see the class doc for the precedence. Must only be called from that single worker
-     * thread - the VA hangover timer isn't safe for concurrent callers.
-     */
     @Nullable
     UUID transmitAs(short[] frame) {
+        return transmitAs(frame, Double.NaN);
+    }
+
+    @Nullable
+    UUID transmitAs(short[] frame, double precomputedLevelDb) {
         Config.ActivationMode mode = Config.getActivationMode();
         long now = System.currentTimeMillis();
-        boolean shouldLog = now - lastLogMillis >= LOG_INTERVAL_MILLIS;
-        if (shouldLog) lastLogMillis = now;
 
-        // The mode is evaluated even while mute or an addon activation overrides it, so the VA hangover tracks the
-        // mic continuously and ordinary voice resumes seamlessly once the override ends.
         boolean modeOpen;
         double levelDb = 0;
         if (mode == Config.ActivationMode.PUSH_TO_TALK) {
             modeOpen = pushToTalkKeyDown;
         } else {
-            levelDb = AudioUtil.calculateAudioLevel(frame, 0, frame.length);
+            levelDb = Double.isNaN(precomputedLevelDb) ? AudioUtil.calculateAudioLevel(frame, 0, frame.length)
+                : precomputedLevelDb;
             if (levelDb >= Config.vaThresholdDb) {
                 openUntilMillis = now + Config.vaHangoverMs;
             }
@@ -120,37 +117,32 @@ public class ActivationGate {
 
         UUID decision = decide(modeOpen);
 
-        if (shouldLog) logState(mode, decision, levelDb);
-        if (!Objects.equals(decision, transmittingAs)) {
-            GtnhVoice.LOG.info(
-                "[Voice] activation gate {} (mode={}, activationId={})",
-                decision != null ? "OPEN" : "CLOSED",
-                mode,
-                decision);
+        if (GtnhVoice.LOG.isDebugEnabled()) {
+            if (now - lastLogMillis >= LOG_INTERVAL_MILLIS) {
+                lastLogMillis = now;
+                logState(mode, decision, levelDb);
+            }
+            if (!Objects.equals(decision, transmittingAs)) {
+                GtnhVoice.LOG.debug(
+                    "[Voice] activation gate {} (mode={}, activationId={})",
+                    decision != null ? "OPEN" : "CLOSED",
+                    mode,
+                    decision);
+            }
         }
         transmittingAs = decision;
 
         return decision;
     }
 
-    /**
-     * Called by the capture worker as it stops (the session ended): no frame is being sent any more, so the gate
-     * stops reporting the last one. Same single worker thread as {@link #transmitAs}.
-     */
     void captureStopped() {
         transmittingAs = null;
     }
 
-    /**
-     * Unkeys every addon activation. Called by {@link VoiceClientManager} on every teardown of the voice link - once
-     * the old session's capture worker has stopped and before any new session starts - so a fresh session transmits
-     * under an activation only after its addon keys it again. Any thread.
-     */
     void releaseActivations() {
         keyedActivations.clear();
     }
 
-    /** Mute beats everything, a keyed addon activation beats the mode, and an open mode sends ordinary voice. */
     private @Nullable UUID decide(boolean modeOpen) {
         if (muted.getAsBoolean()) return null;
 
@@ -163,9 +155,9 @@ public class ActivationGate {
     private static void logState(Config.ActivationMode mode, @Nullable UUID decision, double levelDb) {
         if (mode == Config.ActivationMode.PUSH_TO_TALK) {
             GtnhVoice.LOG
-                .info("[Voice] activation mode={} transmitting={} activationId={}", mode, decision != null, decision);
+                .debug("[Voice] activation mode={} transmitting={} activationId={}", mode, decision != null, decision);
         } else {
-            GtnhVoice.LOG.info(
+            GtnhVoice.LOG.debug(
                 "[Voice] activation mode={} transmitting={} activationId={} levelDb={} thresholdDb={}",
                 mode,
                 decision != null,

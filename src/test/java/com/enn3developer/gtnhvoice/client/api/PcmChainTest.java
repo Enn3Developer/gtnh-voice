@@ -171,7 +171,7 @@ class PcmChainTest {
             }
             return out;
         };
-        GatedCaptureFilter gated = new GatedCaptureFilter(gate, doubler);
+        ICapturePcmFilter gated = gate.wrap(doubler);
 
         short[] in = frameOf(0.1);
         assertSameContent(in, gated.process(in), "gated-off filter is a passthrough");

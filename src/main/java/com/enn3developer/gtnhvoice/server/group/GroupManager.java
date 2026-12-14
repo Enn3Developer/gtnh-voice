@@ -147,6 +147,12 @@ public final class GroupManager implements IGroupManager {
         return members == null ? Collections.emptySet() : Collections.unmodifiableSet(members);
     }
 
+    /** Zero-allocation membership check for the server UDP routing hot path. */
+    public boolean isMember(@NotNull UUID playerUuid, @NotNull IGroup group) {
+        Set<UUID> members = membersByGroupName.get(group.getName());
+        return members != null && members.contains(playerUuid);
+    }
+
     /**
      * Sorts {@code explicitGroups} into routing order, appends the implicit local tail, and swaps the player's
      * immutable snapshot in (or drops the entry entirely when no explicit memberships remain).

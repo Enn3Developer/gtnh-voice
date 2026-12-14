@@ -581,11 +581,9 @@ public final class VoiceServerManager implements UdpPacketListener {
             .route(groups);
     }
 
-    /** The context's membership test: everyone is in the implicit local group; otherwise ask the indices. */
     private boolean isMemberOf(@NotNull UUID playerUuid, @NotNull IGroup group) {
         if (LocalGroup.NAME.equals(group.getName())) return true;
-        return groupManager.membersOf(group)
-            .contains(playerUuid);
+        return groupManager.isMember(playerUuid, group);
     }
 
     @SubscribeEvent

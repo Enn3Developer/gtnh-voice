@@ -164,8 +164,11 @@ final class AddonSessionBridge {
     synchronized void onCaptureBundleAdded(CaptureRegistrationBundle bundle) {
         List<Object> handles = new ArrayList<>();
         for (ICapturePcmFilter filter : bundle.captureFilters()) {
-            GatedCaptureFilter gated = new GatedCaptureFilter(bundle.gate(), filter);
-            handles.add(captureTarget.attachCaptureFilter(bundle.addonName(), gated));
+            handles.add(
+                captureTarget.attachCaptureFilter(
+                    bundle.addonName(),
+                    bundle.gate()
+                        .wrap(filter)));
         }
         captureWiring.put(bundle, handles);
     }
@@ -196,8 +199,11 @@ final class AddonSessionBridge {
                     new ChainPlaybackCleanupListener(bundle.chainFilters()));
         List<Object> filterHandles = new ArrayList<>();
         for (IPlaybackFrameFilter filter : bundle.playbackFilters()) {
-            GatedPlaybackFilter gated = new GatedPlaybackFilter(bundle.gate(), filter);
-            filterHandles.add(liveSession.attachPlaybackFilter(bundle.addonName(), gated));
+            filterHandles.add(
+                liveSession.attachPlaybackFilter(
+                    bundle.addonName(),
+                    bundle.gate()
+                        .wrap(filter)));
         }
         sessionWiring.put(bundle, new BundleWiring(listenerHandle, cleanupHandle, filterHandles));
     }

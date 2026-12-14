@@ -18,26 +18,25 @@ public class PacketRegistry {
 
     private static final Logger LOGGER = LogManager.getLogger(PacketRegistry.class);
 
-    private final Int2ObjectOpenHashMap<Supplier<? extends Packet<?>>> packetFactoryById = new Int2ObjectOpenHashMap<>();
+    private record Entry(PacketDirection direction, Supplier<? extends Packet<?>> factory) {}
+
+    private final Int2ObjectOpenHashMap<Entry> entryById = new Int2ObjectOpenHashMap<>();
     private final Object2IntOpenHashMap<Class<? extends Packet<?>>> packetIdByType = new Object2IntOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<PacketDirection> packetDirectionById = new Int2ObjectOpenHashMap<>();
 
     public void register(int packetId, PacketDirection direction, Class<? extends Packet<?>> clazz,
         Supplier<? extends Packet<?>> factory) {
-        packetFactoryById.put(packetId, factory);
+        entryById.put(packetId, new Entry(direction, factory));
         packetIdByType.put(clazz, packetId);
-        packetDirectionById.put(packetId, direction);
     }
 
     public @Nullable Packet<?> byType(int type, @NotNull PacketDirection direction) {
-        PacketDirection packetDirection = packetDirectionById.get(type);
-        if (packetDirection == null || !packetDirection.accepts(direction)) return null;
-
-        Supplier<? extends Packet<?>> packetFactory = packetFactoryById.get(type);
-        if (packetFactory == null) return null;
+        Entry entry = entryById.get(type);
+        if (entry == null || !entry.direction()
+            .accepts(direction)) return null;
 
         try {
-            return packetFactory.get();
+            return entry.factory()
+                .get();
         } catch (Exception e) {
             LOGGER.error("Packet factory for type {} threw", type, e);
             return null;
